@@ -1,0 +1,2315 @@
+// === [環境設定・定数] 未来のPDF帳票自動化に向けた設定値 ===
+var TEMPLATE_DOC_ID = '1R0LTfEOr9Kca57Da1nJeewjSdSgw26Vw8rHGitnemvU';
+var OUTPUT_FOLDER_ID = '1oRGACNVq4V8lgvzolSX8aLJUWOqi4QMu';
+
+/**
+ * ユーティリティ：ヘッダー行から特定の名前の列を柔軟に探す（大文字開文字・空白・アンダースコアを無視）
+ */
+function findColIndex(headers, targetName) {
+    if (!headers || !targetName) return -1;
+    var normTarget = targetName.toLowerCase().replace(/[\s_]/g, '');
+    for (var i = 0; i < headers.length; i++) {
+        var h = String(headers[i] || "").toLowerCase().replace(/[\s_]/g, '');
+        if (h === normTarget) return i;
+    }
+    return -1;
+}
+
+
+/**
+ * LINE Messaging API Webhook & V2.0 Frontend API Endpoint
+ */
+function doPost(e) {
+    try {
+        var postData = JSON.parse(e.postData.contents);
+
+        // === V2.0用 API機能 (外部フロントエンドからPOSTされた場合) ===
+        if (postData.action) {
+            var result;
+            if (postData.action === 'submitOrders') {
+                result = submitOrders(postData.payload);
+            } else if (postData.action === 'bindLineIdToUser') {
+                result = bindLineIdToUser(postData.payload.userId, postData.payload.lineId);
+            } else {
+                result = JSON.stringify({ success: false, message: "Unknown API action: " + postData.action });
+            }
+            return ContentService.createTextOutput(result).setMimeType(ContentService.MimeType.JSON);
+        }
+
+        // === 従来のLINE Messaging API Webhook (LINEチャットからの受信) ===
+        var events = postData.events;
+        if (!events || events.length === 0) return ContentService.createTextOutput(JSON.stringify({ status: 'ok' })).setMimeType(ContentService.MimeType.JSON);
+
+        var ss = SpreadsheetApp.getActiveSpreadsheet();
+        var inboxSheet = ss.getSheetByName('LINE受信箱');
+        if (!inboxSheet) {
+            inboxSheet = ss.insertSheet('LINE受信箱');
+            inboxSheet.getRange(1, 1, 1, 3).setValues([["受信日時", "送信されたお名前", "LINEユーザーID"]]);
+        }
+
+        events.forEach(function (event) {
+            if (event.type === "message" && event.message.type === "text") {
+                var text = event.message.text.trim();
+                var lineId = event.source.userId;
+
+                // 重複登録の防止（すでにそのLINE IDが存在するかチェック）
+                var lastRow = inboxSheet.getLastRow();
+                var alreadyExists = false;
+                if (lastRow >= 2) {
+                    var lineIdsInSheet = inboxSheet.getRange(2, 3, lastRow - 1, 1).getValues(); // C列(3列目)がLINE ID
+                    for (var i = 0; i < lineIdsInSheet.length; i++) {
+                        if (String(lineIdsInSheet[i][0]).trim() === lineId) {
+                            alreadyExists = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!alreadyExists) {
+                    // A: 受信日時, B: 送信されたお名前, C: LINEユーザーID
+                    inboxSheet.appendRow([new Date(), text, lineId]);
+                }
+
+                // 自動返信は別途設定済みのため、ここでは行わない
+            }
+        });
+
+        return ContentService.createTextOutput(JSON.stringify({ status: 'ok' })).setMimeType(ContentService.MimeType.JSON);
+
+    } catch (err) {
+        console.error("doPost Error:", err);
+        return ContentService.createTextOutput(JSON.stringify({ error: String(err) })).setMimeType(ContentService.MimeType.JSON);
+    }
+}
+
+/**
+ * 登録画面からの直接送信用関数 (Frontend から google.script.run で呼ばれる)
+ */
+function submitRegistration(teamCode, kanjiName, kanaName, lineId) {
+    try {
+        var ss = SpreadsheetApp.getActiveSpreadsheet();
+        var logSheet = ss.getSheetByName('LINE連携ログ');
+
+        if (!logSheet) {
+            logSheet = ss.insertSheet('LINE連携ログ');
+            logSheet.getRange(1, 1, 1, 5).setValues([["Timestamp", "チーム", "漢字名", "カタカナ名", "LINE ID"]]);
+        }
+
+        // シートに記録
+        logSheet.appendRow([new Date(), teamCode || "", kanjiName || "", kanaName || "", lineId || ""]);
+
+        return { success: true, message: "登録が完了しました。" };
+    } catch (e) {
+        console.error("submitRegistration error:", e);
+        throw new Error("登録処理中にエラーが発生しました: " + String(e));
+    }
+}
+
+/**
+ * LINE Messaging API：返信（リプライ）
+ */
+function replyToUser(replyToken, messageText) {
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+    if (!channelToken) return;
+
+    var url = 'https://api.line.me/v2/bot/message/reply';
+    var payload = {
+        'replyToken': replyToken,
+        'messages': [{ 'type': 'text', 'text': messageText }]
+    };
+
+    UrlFetchApp.fetch(url, {
+        'headers': {
+            'Content-Type': 'application/json; charset=UTF-8',
+            'Authorization': 'Bearer ' + channelToken,
+        },
+        'method': 'post',
+        'payload': JSON.stringify(payload)
+    });
+}
+
+function doGet(e) {
+    // 1. パラメータの正規化 (LIFFのliff.state等からも取得)
+    var team = e.parameter.team || "";
+    var mode = e.parameter.mode || "";
+
+    // 2. LIFFからのリダイレクト等の場合、liff.state にパラメータがエンコードされて入ることがある
+    if (e.parameter['liff.state']) {
+        try {
+            var stateStr = String(e.parameter['liff.state']);
+            // ?team=xxx&mode=xxx 形式をパース
+            var searchStr = stateStr.indexOf('?') !== -1 ? stateStr.split('?')[1] : stateStr;
+            var pairs = searchStr.split('&');
+            for (var i = 0; i < pairs.length; i++) {
+                var kv = pairs[i].split('=');
+                if (kv.length === 2) {
+                    var key = decodeURIComponent(kv[0]);
+                    var val = decodeURIComponent(kv[1]);
+                    if (!team && key === 'team') team = val;
+                    if (!mode && key === 'mode') mode = val;
+                }
+            }
+        } catch (ex) {
+            console.error("liff.state error", ex);
+        }
+    }
+
+    // === Stripe連携：リッチメニューからのお支払い登録中継ぎ ===
+    if (mode === 'payment_setup') {
+        var setupHtmlOutput = HtmlService.createHtmlOutputFromFile('index');
+        setupHtmlOutput.append('<script>var _gasInjectedTeam = ' + JSON.stringify(team) + '; var _gasInjectedMode = "payment_setup";</script>');
+        return setupHtmlOutput.setTitle('お支払い設定').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+    }
+
+    // === Stripe連携：お支払い登録成功後の自動消込とサンキュー画面 ===
+    if (mode === 'payment_success') {
+        var sessionId = e.parameter.session_id || "";
+        if (sessionId) {
+            confirmStripePaymentSuccess(sessionId);
+        }
+        var successHtmlOutput = HtmlService.createHtmlOutputFromFile('index');
+        successHtmlOutput.append('<script>var _gasInjectedTeam = ' + JSON.stringify(team) + '; var _gasInjectedMode = "payment_success";</script>');
+        return successHtmlOutput.setTitle('登録完了').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+    }
+
+    // === V2.1 配送カレンダー機能 ===
+    if (mode === 'calendar') {
+        const calendarId = getCalendarIdByTeam(team);
+        const teamSettings = getUserTeamSettings(null, team); // チーム設定を取得
+
+        try {
+            const template = HtmlService.createTemplateFromFile('calendar');
+            template.calendarId = calendarId;
+            template.teamCode = team;
+            template.logoUrl = teamSettings ? teamSettings.logoUrl : "";
+            template.themeColor = teamSettings ? teamSettings.themeColor : "#000000";
+
+            return template.evaluate()
+                .setTitle('配送カレンダー')
+                .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no')
+                .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+        } catch (fileErr) {
+            return ContentService.createTextOutput("エラー: calendar.html が見つからないか、中身にエラーがあります。\n" + fileErr.toString());
+        }
+    }
+
+    // === V2.0用 API機能 (JSONP対応) ===
+    if (e && e.parameter && e.parameter.api) {
+        var action = e.parameter.api;
+        var callback = e.parameter.callback; // JSONP用 (CORS回避用)
+        var result;
+
+        try {
+            if (action === 'getInitialData') {
+                var lineId = e.parameter.lineId || null;
+                var teamCode = e.parameter.teamCode || null;
+                result = getInitialData(lineId, teamCode);
+            } else if (action === 'getOrderHistory') {
+                var lineId = e.parameter.lineId || null;
+                var userId = e.parameter.userId || null;
+                result = getOrderHistory(lineId, userId);
+            } else if (action === 'getUserTeamSettings') {
+                var lineId = e.parameter.lineId || null;
+                var teamCode = e.parameter.teamCode || null;
+                result = getUserTeamSettings(lineId, teamCode);
+            } else if (action === 'submitOrders') {
+                var data = e.parameter.data ? JSON.parse(e.parameter.data) : {};
+                result = submitOrders(data);
+            } else if (action === 'bindLineIdToUser') {
+                var uid = e.parameter.userId || '';
+                var lid = e.parameter.lineId || '';
+                result = bindLineIdToUser(uid, lid);
+            } else if (action === 'getCalendarEvents') {
+                var calId = e.parameter.calendarId || null;
+                result = getCalendarEvents(calId);
+            } else if (action === 'getStripeSetupUrl') {
+                var lineId = e.parameter.lineId || null;
+                var teamCode = e.parameter.teamCode || null;
+                result = getStripeSetupUrl(lineId, teamCode);
+            } else {
+                result = { error: "Unknown API action: " + action };
+            }
+        } catch (err) {
+            result = { error: err.toString() };
+        }
+
+        // JSONP または JSON で返却
+        if (callback) {
+            var output = callback + '(' + JSON.stringify(result) + ');';
+            return ContentService.createTextOutput(output).setMimeType(ContentService.MimeType.JAVASCRIPT);
+        } else {
+            return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+        }
+    }
+
+    // === V1.0用 従来のHTML出力 (後方互換性のため維持) ===
+    var htmlOutput = HtmlService.createHtmlOutputFromFile('index');
+    htmlOutput.append('<script>var _gasInjectedTeam = ' + JSON.stringify(team) + '; var _gasInjectedMode = ' + JSON.stringify(mode) + ';</script>');
+
+    return htmlOutput
+        .setTitle('WALPASS')
+        .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/**
+ * 必要な初期データ（商品一覧、ユーザー一覧など）を取得する
+ */
+function getInitialData(lineId, urlTeamCode) {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    // シートが存在しない場合は作成（初回用）
+    ensureSheetsExist(ss);
+
+    var productsSheet = ss.getSheetByName('Products');
+    var products = getDataFromSheet(productsSheet);
+
+    var rulesSheet = ss.getSheetByName('DeliveryRules');
+    var rules = getDataFromSheet(rulesSheet);
+
+    var usersSheet = ss.getSheetByName('Users');
+    var allUsersObj = getDataFromSheet(usersSheet);
+
+    var isBound = false;
+    var boundUserName = "";
+    var filteredUsers = [];
+    var data = [];
+
+    var lastRow = usersSheet.getLastRow();
+    if (lastRow >= 2) {
+        var maxCol = Math.max(usersSheet.getLastColumn(), 1);
+        var rawData = usersSheet.getRange(1, 1, lastRow, maxCol).getValues();
+        var headers = rawData[0];
+        var data = rawData.slice(1);
+
+        // 列番号をヘッダー名から探す (柔軟な一致)
+        var colLineId = findColIndex(headers, 'LINE_ID');
+        if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
+        var colTeamCode = findColIndex(headers, 'チーム記号');
+        var colUserID = findColIndex(headers, 'UserID');
+        var colName = findColIndex(headers, 'Name');
+
+        // 1. LINE IDで登録済みかチェック
+        if (lineId && colLineId !== -1) {
+            for (let i = 0; i < data.length; i++) {
+                const sheetLineIdValue = String(data[i][colLineId] || "").replace(/，/g, ",").trim();
+                const sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
+                
+                if (sheetLineIds.indexOf(lineId) !== -1) {
+                    isBound = true;
+                    // 正答：colNameが指す先のセル値を取得。colNameそのものを評価しない
+                    boundUserName = (colName !== -1) ? String(data[i][colName] || "").trim() : "";
+                    if (i < allUsersObj.length) {
+                        filteredUsers.push(allUsersObj[i]);
+                    }
+                    console.log("Matched bound user: " + boundUserName + " (row " + (i + 2) + ")");
+                    break;
+                }
+            }
+        }
+
+        // 2. 未登録の場合は登録候補者リストを作成
+        if (!isBound && colTeamCode !== -1) {
+            for (let i = 0; i < data.length; i++) {
+                const teamCode = String(data[i][colTeamCode] || "").trim();
+                if (i < allUsersObj.length) {
+                    // urlTeamCode が指定されていればそのチームのみ、指定されていなければ（または 'null' なら）全ユーザーを出す
+                    if (!urlTeamCode || urlTeamCode === 'null' || teamCode === urlTeamCode) {
+                        filteredUsers.push(allUsersObj[i]);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. チームの選択肢を提供（UI側でのフィルタリング用）
+    var availableTeams = [];
+    var menuSheet = ss.getSheetByName('メニュー設定');
+    if (menuSheet) {
+        var menuLastRow = menuSheet.getLastRow();
+        if (menuLastRow >= 2) {
+            var menuMaxCol = Math.max(menuSheet.getLastColumn(), 1);
+            var menuHeaders = menuSheet.getRange(1, 1, 1, menuMaxCol).getValues()[0];
+            var menuData = menuSheet.getRange(2, 1, menuLastRow - 1, menuMaxCol).getValues();
+            var colStripe = findColIndex(menuHeaders, 'カード決済導入');
+            if (colStripe === -1) colStripe = findColIndex(menuHeaders, 'カード決済');
+            if (colStripe === -1) {
+                for (var hi = 0; hi < menuHeaders.length; hi++) {
+                    var hStr = String(menuHeaders[hi] || "").toLowerCase().replace(/\s/g, "");
+                    if (hStr.indexOf("カード") !== -1 || hStr.indexOf("決済導入") !== -1 || hStr.indexOf("stripe") !== -1) {
+                        colStripe = hi;
+                        break;
+                    }
+                }
+            }
+
+            for (var mi = 0; mi < menuData.length; mi++) {
+                var tc = String(menuData[mi][0] || "").trim(); // A列: チーム記号
+                if (tc) {
+                    var isStripe = false;
+                    if (colStripe !== -1) {
+                        var val = String(menuData[mi][colStripe] || "").trim().toLowerCase();
+                        // 漢数字ゼロ、白丸記号、大きな白丸、二重丸、漢字・ひらがなの「まる」を完全網羅
+                        isStripe = (val === "true" || val === "〇" || val === "○" || val === "◯" || val === "◎" || val.indexOf("true") !== -1 || val.indexOf("導入") !== -1 || val === "1" || val === "yes" || val === "on" || val.indexOf("丸") !== -1 || val.indexOf("まる") !== -1);
+                    }
+                    availableTeams.push({
+                        code: tc,
+                        enableStripe: isStripe
+                    });
+                }
+            }
+        }
+    }
+
+    return {
+        products: products,
+        users: filteredUsers,
+        rules: rules,
+        isBound: isBound,
+        boundUserName: boundUserName,
+        availableTeams: availableTeams,
+        urlTeamCode: urlTeamCode, // 追加：フロント側でのパスコードスキップ判定用
+        teamSettings: getUserTeamSettings(lineId, urlTeamCode) // ★ Stripeバナー制御等のリアルタイム解決に利用
+    };
+}
+
+function getOrderHistory(lineId, directUserId) {
+    var result = { success: false, message: "不明なエラー" };
+    try {
+        if (!lineId && !directUserId) {
+            result.message = "LINE IDが見つかりません。名前を再選択してください。";
+            return result;
+        }
+
+        const ss = SpreadsheetApp.getActiveSpreadsheet();
+        const usersSheet = ss.getSheetByName('Users');
+        const ordersSheet = ss.getSheetByName('Orders');
+        if (!usersSheet || !ordersSheet) {
+            result.message = "必要なシートが見つかりません。";
+            return result;
+        }
+
+        var userId = directUserId || null;
+        var userName = null;
+
+        const usersData = getDataFromSheet(usersSheet);
+        for (let i = 0; i < usersData.length; i++) {
+            const uLineId = String(usersData[i]['LINE_ID'] || usersData[i]['LINE ID'] || "").trim();
+            const uId = String(usersData[i]['UserID'] || "").trim();
+
+            if ((lineId && uLineId === lineId) || (userId && uId === userId)) {
+                userId = uId || userId;
+                userName = String(usersData[i]['Name'] || "").trim();
+                break;
+            }
+        }
+
+        if (!userId && !userName) {
+            result.message = "ユーザー情報が未登録です。名前を選択し直してください。";
+            return result;
+        }
+
+        const ordersData = getDataFromSheet(ordersSheet);
+        const now = new Date();
+        const twoMonthsAgo = new Date();
+        twoMonthsAgo.setMonth(now.getMonth() - 2);
+
+        const myOrders = ordersData.filter(function (row) {
+            const rowUid = String(row['UserID'] || "").trim();
+            const rowUName = String(row['UserName'] || "").trim();
+
+            let isMatch = false;
+            // Both row and user have valid user ID -> Must match exactly
+            if (rowUid !== "" && userId && userId !== "" && userId !== "undefined" && userId !== "null") {
+                if (rowUid === userId) {
+                    isMatch = true;
+                }
+            }
+            // If row has no user ID, or user has no ID, fallback to exact Name matching
+            else if (rowUName !== "" && userName && userName !== "" && userName !== "undefined" && userName !== "null") {
+                if (rowUName === userName) {
+                    isMatch = true;
+                }
+            }
+
+            if (!isMatch) return false;
+
+            var orderDateVal = row['OrderDate'];
+            var orderDate;
+            if (orderDateVal instanceof Date) {
+                orderDate = orderDateVal;
+            } else {
+                orderDate = new Date(String(orderDateVal || ""));
+            }
+            return (orderDate >= twoMonthsAgo);
+        });
+
+        myOrders.sort(function (a, b) {
+            var dA = (a.OrderDate instanceof Date) ? a.OrderDate : new Date(String(a.OrderDate || ""));
+            var dB = (b.OrderDate instanceof Date) ? b.OrderDate : new Date(String(b.OrderDate || ""));
+            return dB - dA;
+        });
+
+        // ★重要★ google.script.run ではDateオブジェクトがシリアライズに失敗し結果全体がnullになる
+        // 全ての値を文字列/数値のプリミティブ型に変換してから返す
+        var safeOrders = myOrders.map(function (row) {
+            var safeRow = {};
+            for (var key in row) {
+                if (row.hasOwnProperty(key)) {
+                    var val = row[key];
+                    if (val instanceof Date) {
+                        // 日付は 'YYYY/MM/DD' 形式の文字列に変換
+                        safeRow[key] = val.getFullYear() + '/' + (val.getMonth() + 1) + '/' + val.getDate();
+                    } else {
+                        safeRow[key] = val;
+                    }
+                }
+            }
+            return safeRow;
+        });
+
+        result = { success: true, orders: safeOrders };
+        return result;
+
+    } catch (e) {
+        console.error("getOrderHistory error:", e);
+        result.message = "履歴取得エラー: " + String(e);
+        return result;
+    }
+}
+
+/**
+ * 初回利用時にユーザーのLINE IDをスプレッドシートに記録し、リッチメニューを切り替える
+ */
+function bindLineIdToUser(userId, lineId) {
+    try {
+        if (!userId) return { success: false, message: "UserIDが指定されていません" };
+
+        const ss = SpreadsheetApp.getActiveSpreadsheet();
+        const usersSheet = ss.getSheetByName('Users');
+        if (!usersSheet) return { success: false, message: "Usersシートが見つかりません" };
+
+        const lastRow = usersSheet.getLastRow();
+        if (lastRow < 2) return { success: false, message: "登録候補のユーザーが見つかりません" };
+
+        var headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+        var data = usersSheet.getRange(2, 1, Math.max(lastRow - 1, 1), headers.length).getValues();
+
+        const colUserID = findColIndex(headers, 'UserID');
+        let colLineId = findColIndex(headers, 'LINE_ID');
+        const colTeamCode = findColIndex(headers, 'チーム記号');
+
+        if (colUserID === -1 || colLineId === -1) {
+            return { success: false, message: "スプレッドシートの列定義（UserIDまたはLINE_ID）が不足しています" };
+        }
+
+        let targetTeamCode = null;
+        let foundRowIndex = -1;
+        let effectiveLineId = lineId;
+
+        for (let i = 0; i < data.length; i++) {
+            const sheetUserId = String(data[i][colUserID] || "").trim();
+            if (sheetUserId === String(userId).trim()) {
+                foundRowIndex = i;
+                const sheetLineId = String(data[i][colLineId] || "").trim();
+                if (!effectiveLineId && sheetLineId) effectiveLineId = sheetLineId;
+                if (colTeamCode !== -1) targetTeamCode = String(data[i][colTeamCode] || "").trim();
+                break;
+            }
+        }
+
+        if (foundRowIndex === -1) return { success: false, message: "対象のユーザーが見つかりませんでした" };
+
+        // 1. LINE IDの更新（新規に指定された場合のみ追加）
+        try {
+            if (lineId && String(lineId).trim() !== "") {
+                var newId = String(lineId).trim();
+                var currentRawValue = String(data[foundRowIndex][colLineId] || "").replace(/，/g, ",");
+                var currentIds = currentRawValue.split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s !== ""; });
+                
+                // 既に登録済みのIDでなければ追加
+                if (currentIds.indexOf(newId) === -1) {
+                    currentIds.push(newId);
+                    var updatedLineIds = currentIds.join(',');
+                    usersSheet.getRange(foundRowIndex + 2, colLineId + 1).setValue(updatedLineIds);
+                    SpreadsheetApp.flush();
+                    effectiveLineId = newId; // 新しく登録した人にメニューを出すため
+                } else {
+                    effectiveLineId = newId;
+                }
+            }
+        } catch (writeErr) {
+            console.error("bindLineIdToUser write error:", writeErr);
+        }
+
+        // 2. メニュー切り替え（新しく登録したIDに対して実行）
+        try {
+            if (effectiveLineId && effectiveLineId !== "" && targetTeamCode) {
+                var menuConfig = getRichMenuConfig(targetTeamCode);
+                if (menuConfig && menuConfig.richMenuId) {
+                    applyRichMenuToUser(effectiveLineId, menuConfig.richMenuId);
+                }
+            }
+        } catch (menuErr) {
+            console.error("bindLineIdToUser menu error:", menuErr);
+        }
+
+        return JSON.stringify({ success: true, message: "連携が完了しました", debug: { effectiveLineId: effectiveLineId, team: targetTeamCode } });
+    } catch (e) {
+        console.error("bindLineIdToUser fatal error:", e);
+        return JSON.stringify({ success: false, message: "サーバー処理エラー: " + String(e) });
+    }
+}
+
+/**
+ * 注文データをスプレッドシートに保存し、リッチメニューを切り替える
+ */
+function submitOrders(orderData) {
+    var response = { success: false, message: "不明なエラー" };
+    try {
+        const ss = SpreadsheetApp.getActiveSpreadsheet();
+        const ordersSheet = ss.getSheetByName('Orders');
+        const usersSheet = ss.getSheetByName('Users');
+
+        if (!ordersSheet) {
+            response.message = "Ordersシートが見つかりません。管理者へ連絡してください。";
+            return response;
+        }
+
+        const timestamp = new Date();
+        let category = orderData.category;
+        let userId = orderData.userId;
+        const userName = orderData.userName;
+        const lineId = orderData.lineId;
+
+        // データの整合性を保つため、Usersシートから最新のカテゴリーとUserIDを再取得する
+        if (usersSheet) {
+            const usersData = getDataFromSheet(usersSheet);
+            for (let i = 0; i < usersData.length; i++) {
+                const u = usersData[i];
+                // 名前またはLINE IDで一致を確認
+                if (String(u['Name']).trim() === String(userName).trim() ||
+                    (lineId && String(u['LINE_ID']).trim() === String(lineId).trim())) {
+                    category = u['Category'] || category;
+                    userId = u['UserID'] || userId;
+                    break;
+                }
+            }
+        }
+
+        const newRows = [];
+        if (orderData.orders && orderData.orders.length > 0) {
+            orderData.orders.forEach(function (order) {
+                if (order.quantity > 0) {
+                    newRows.push([
+                        timestamp,
+                        category,
+                        userId,
+                        userName,
+                        order.date,
+                        order.productId,
+                        order.productName,
+                        order.quantity
+                    ]);
+                }
+            });
+        }
+
+        if (newRows.length > 0) {
+            ordersSheet.getRange(ordersSheet.getLastRow() + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
+            SpreadsheetApp.flush(); // 書き込みを確実にする
+        } else {
+            response.message = "注文データが空です。";
+            return response;
+        }
+
+        // 基本機能（注文保存）が終わったら、付加機能（メニュー変更、通知）を安全に行う
+        try {
+            if (usersSheet) {
+                const lastRow = usersSheet.getLastRow();
+                var headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+                var data = usersSheet.getRange(2, 1, Math.max(lastRow - 1, 1), headers.length).getValues();
+
+                const colUserID = findColIndex(headers, 'UserID');
+                let colLineId = findColIndex(headers, 'LINE_ID');
+                if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
+                const colTeamCode = findColIndex(headers, 'チーム記号');
+
+                let targetTeamCode = null;
+                let effectiveLineId = lineId;
+
+                let targetRowIndex = -1;
+
+                for (let i = 0; i < data.length; i++) {
+                    const sheetUserId = String(data[i][colUserID] || "").trim();
+                    const sheetLineId = colLineId !== -1 ? String(data[i][colLineId] || "").trim() : "";
+
+                    if (sheetUserId === String(userId).trim()) {
+                        targetRowIndex = i;
+                        if (!effectiveLineId && sheetLineId) effectiveLineId = sheetLineId;
+                        if (colTeamCode !== -1) targetTeamCode = String(data[i][colTeamCode] || "").trim();
+                        break;
+                    }
+                }
+
+                // もしスプレッドシート側にLINE IDが無く、引数(orderData.lineId)には存在する場合、新規書き込みを行う
+                if (targetRowIndex !== -1 && colLineId !== -1 && lineId && String(lineId).trim() !== "") {
+                    const sheetLineId = String(data[targetRowIndex][colLineId] || "").trim();
+                    if (sheetLineId === "") {
+                        try {
+                            usersSheet.getRange(targetRowIndex + 2, colLineId + 1).setValue(String(lineId).trim());
+                            SpreadsheetApp.flush();
+                            effectiveLineId = String(lineId).trim(); // 有効なLINE IDとして採用
+                            console.log("submitOrders fallback: Wrote lineId to user " + userId);
+                        } catch (e) {
+                            console.error("submitOrders fallback write error:", e);
+                        }
+                    }
+                }
+
+                if (effectiveLineId && effectiveLineId !== "") {
+                    var menuConfig = getRichMenuConfig(targetTeamCode);
+                    if (menuConfig && menuConfig.richMenuId) {
+                        applyRichMenuToUser(effectiveLineId, menuConfig.richMenuId);
+                    }
+                    // 通数節約のため、注文時のプッシュメッセージ通知を無効化
+                    // sendOrderConfirmation(effectiveLineId, orderData);
+                }
+            }
+        } catch (subErr) {
+            console.error("submitOrders sub-task error:", subErr);
+            // 履歴への書き込みは成功しているので、ここではエラーを返さない
+        }
+
+        response.success = true;
+        response.count = newRows.length;
+        return JSON.stringify(response); // JSON文字列にして返すことでシリアライズエラーを100%防ぐ
+
+    } catch (e) {
+        console.error("submitOrders fatal error:", e);
+        // エラー時も確実にオブジェクト文字列を返し、フロントのハングを防ぐ
+        return JSON.stringify({ success: false, message: "注文の保存中にエラーが発生しました: " + String(e) });
+    }
+}
+
+/**
+ * LINE Messaging API：ユーザーにリッチメニューを紐付ける
+ */
+function applyRichMenuToUser(lineId, richMenuId) {
+    try {
+        var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+        if (!channelToken || !lineId) return { success: false, message: "Token or ID missing" };
+
+        lineId = String(lineId).replace(/[\s\t\n\r　\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '').trim();
+        richMenuId = String(richMenuId).replace(/[\s\t\n\r　\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '').trim();
+
+        var url = 'https://api.line.me/v2/bot/user/' + lineId + '/richmenu/' + richMenuId;
+        var options = {
+            'method': 'POST',
+            'headers': { 'Authorization': 'Bearer ' + channelToken },
+            'contentType': 'application/json',
+            'muteHttpExceptions': true
+        };
+
+        var response = UrlFetchApp.fetch(url, options);
+        var resCode = response.getResponseCode();
+        
+        if (resCode === 200) {
+            return { success: true };
+        } else {
+            var msg = "Error " + resCode;
+            try {
+                var json = JSON.parse(response.getContentText());
+                if (json.message) msg = json.message;
+            } catch(e) {}
+            return { success: false, message: msg };
+        }
+    } catch (e) {
+        return { success: false, message: e.toString() };
+    }
+}
+
+function unlinkRichMenuFromUser(lineId) {
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+    if (!channelToken) return;
+
+    var url = 'https://api.line.me/v2/bot/user/' + lineId + '/richmenu';
+    var options = {
+        'method': 'DELETE',
+        'headers': {
+            'Authorization': 'Bearer ' + channelToken
+        },
+        'muteHttpExceptions': true
+    };
+
+    var response = UrlFetchApp.fetch(url, options);
+}
+
+/**
+ * 特定の LINE ID に現在紐付いているリッチメニューIDを取得する
+ */
+function getBoundRichMenuId(lineId) {
+    if (!lineId) return { status: 404, message: "ID missing" };
+    // 極限クレンジング
+    lineId = String(lineId).replace(/[\s\t\n\r　\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '').trim();
+    
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+    if (!channelToken) return { status: 500, message: "Token missing" };
+
+    var url = 'https://api.line.me/v2/bot/user/' + lineId + '/richmenu';
+    var options = {
+        'method': 'GET',
+        'headers': { 'Authorization': 'Bearer ' + channelToken },
+        'muteHttpExceptions': true
+    };
+
+    var response = UrlFetchApp.fetch(url, options);
+    var resCode = response.getResponseCode();
+    var resText = response.getContentText();
+    
+    // デバッグログに記録
+    
+    if (resCode === 200) {
+        var json = JSON.parse(resText);
+        return { status: 200, richMenuId: json.richMenuId };
+    } else if (resCode === 404) {
+        return { status: 404, message: "Not set" };
+    } else {
+        var msg = "Error " + resCode;
+        try {
+            var json = JSON.parse(resText);
+            if (json.message) msg = json.message;
+        } catch(e) {}
+        return { status: resCode, message: msg };
+    }
+}
+
+/**
+ * Usersシート全件のリッチメニュー適用状況（API実態）を確認してシートを更新する
+ */
+function checkAllRichMenuStatus() {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName("Users");
+    if (!sheet) return;
+
+    var lastRow = sheet.getLastRow();
+    if (lastRow < 2) return;
+
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    var colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
+    var colTeam = findColIndex(headers, 'チーム記号');
+    var colStatus = findColIndex(headers, 'リッチメニュー状況');
+
+    if (colLineId === -1 || colTeam === -1 || colStatus === -1) {
+        SpreadsheetApp.getUi().alert('エラー', '必要な列が見つかりません。', SpreadsheetApp.getUi().ButtonSet.OK);
+        return;
+    }
+
+    var data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+    
+    // 高速化：設定を一括取得
+    var configMap = getRichMenuConfigsMap();
+    
+    // 高速化：書き込み用配列を準備
+    var statusRange = sheet.getRange(2, colStatus + 1, lastRow - 1, 1);
+    var statusValues = statusRange.getValues();
+    
+    var updateCount = 0;
+    for (var i = 0; i < data.length; i++) {
+        var lineId = String(data[i][colLineId] || "").trim();
+        var teamCode = String(data[i][colTeam] || "").trim();
+        var currentStatusValue = String(statusValues[i][0]).trim();
+
+        // 既に反映済み（✅で始まる）の場合はスキップして高速化
+        if (currentStatusValue.indexOf("✅") === 0) {
+            continue;
+        }
+        
+        // 診断情報を生成（キャッシュを利用）
+        var menuConfig = configMap[teamCode] || null;
+        var status = checkRichMenuStatusForRawData(lineId, teamCode, menuConfig);
+        
+        statusValues[i][0] = status;
+        updateCount++;
+    }
+    
+    // 高速化：一括書き込み
+    statusRange.setValues(statusValues);
+    SpreadsheetApp.flush();
+    SpreadsheetApp.getUi().alert('確認完了', updateCount + ' 件の状況を更新しました。', SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+
+/**
+ * チーム記号に基づいて、「メニュー設定」シートからリッチメニューIDとボタンURLを取得する
+ */
+function getRichMenuConfig(teamCode) {
+    var map = getRichMenuConfigsMap();
+    return map[teamCode] || null;
+}
+
+/**
+ * チーム設定を一括で取得し、検索用のマップを作成する（高速化用）
+ */
+function getRichMenuConfigsMap() {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('メニュー設定');
+    if (!sheet) return {};
+
+    var lastRow = sheet.getLastRow();
+    if (lastRow < 2) return {};
+
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    var data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+
+    var colTeam = findColIndex(headers, 'チーム記号');
+    var colMenuId = findColIndex(headers, 'メニューID');
+    if (colMenuId === -1) colMenuId = findColIndex(headers, 'リッチメニューID');
+
+    var btnIndices = [];
+    for (var i = 1; i <= 6; i++) {
+        btnIndices.push(findColIndex(headers, 'ボタン' + i));
+    }
+
+    var configMap = {};
+    for (var i = 0; i < data.length; i++) {
+        var teamCode = String(data[i][colTeam]).trim();
+        if (!teamCode) continue;
+
+        var urls = btnIndices.map(function(idx) {
+            return (idx !== -1) ? String(data[i][idx] || "").trim() : "";
+        });
+        var rawMenuId = (colMenuId !== -1) ? String(data[i][colMenuId] || "") : "";
+        var cleanMenuId = rawMenuId.replace(/[\s\t\n\r　\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '').trim();
+
+        configMap[teamCode] = {
+            richMenuId: cleanMenuId,
+            urls: urls
+        };
+    }
+    return configMap;
+}
+
+/**
+ * チーム記号に基づいて、「メニュー設定」シートからGoogleカレンダーIDを取得する
+ */
+function getCalendarIdByTeam(teamCode) {
+    if (!teamCode) return "";
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('メニュー設定');
+    if (!sheet) return "";
+
+    var lastRow = sheet.getLastRow();
+    if (lastRow < 2) return "";
+
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    var data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+    
+    var colTeam = findColIndex(headers, 'チーム記号');
+    var colCal = findColIndex(headers, 'カレンダーID');
+    if (colCal === -1) colCal = findColIndex(headers, '配送カレンダーID');
+
+    if (colTeam === -1 || colCal === -1) return "";
+
+    for (var i = 0; i < data.length; i++) {
+        if (String(data[i][colTeam]).trim() === teamCode) {
+            var rawId = String(data[i][colCal] || "");
+            var cleanId = rawId.replace(/[\s\t\n\r\u200B-\u200D\uFEFF]/g, '').trim().replace(/[^a-zA-Z0-9@\._-]/g, '');
+            return cleanId;
+        }
+    }
+    return "";
+}
+
+/**
+ * ユーザーのLINE IDからチームを特定し、UIカスタマイズ用設定を返す
+ */
+function getUserTeamSettings(lineId, urlTeamCode) {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var targetTeamCode = urlTeamCode || null;
+
+    if (lineId) {
+        const usersSheet = ss.getSheetByName('Users');
+        if (usersSheet) {
+            const usersLastRow = usersSheet.getLastRow();
+            if (usersLastRow >= 2) {
+                const headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+                const colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
+                const colTeamCode = findColIndex(headers, 'チーム記号');
+                
+                if (colLineId !== -1 && colTeamCode !== -1) {
+                    const data = usersSheet.getRange(2, 1, usersLastRow - 1, headers.length).getValues();
+                    for (let i = 0; i < data.length; i++) {
+                        const sheetLineIdValue = String(data[i][colLineId] || "").replace(/，/g, ",").trim();
+                        const sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
+                        if (sheetLineIds.indexOf(lineId) !== -1) {
+                            targetTeamCode = String(data[i][colTeamCode] || "").trim();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!targetTeamCode && urlTeamCode && urlTeamCode !== 'null') {
+        targetTeamCode = urlTeamCode;
+    }
+
+    if (targetTeamCode) {
+        const menuSheet = ss.getSheetByName('メニュー設定');
+        if (menuSheet) {
+            const menuLastRow = menuSheet.getLastRow();
+            if (menuLastRow >= 2) {
+                const headers = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
+                const menuData = menuSheet.getRange(2, 1, menuLastRow - 1, headers.length).getValues();
+                
+                const colTeam = findColIndex(headers, 'チーム記号');
+                const colLogo = findColIndex(headers, 'チームロゴ画像URL');
+                const colColor = findColIndex(headers, 'テーマカラー');
+                const colSubColor = findColIndex(headers, 'サブタイトル色');
+                const colCal = findColIndex(headers, 'カレンダーID') !== -1 ? findColIndex(headers, 'カレンダーID') : findColIndex(headers, '配送カレンダーID');
+                var colStripe = findColIndex(headers, 'カード決済導入');
+                if (colStripe === -1) colStripe = findColIndex(headers, 'カード決済');
+                if (colStripe === -1) {
+                    for (var hi = 0; hi < headers.length; hi++) {
+                        var hStr = String(headers[hi] || "").toLowerCase().replace(/\s/g, "");
+                        if (hStr.indexOf("カード") !== -1 || hStr.indexOf("決済導入") !== -1 || hStr.indexOf("stripe") !== -1) {
+                            colStripe = hi;
+                            break;
+                        }
+                    }
+                }
+
+                if (colTeam !== -1) {
+                    for (var j = 0; j < menuData.length; j++) {
+                        if (String(menuData[j][colTeam]).trim() === targetTeamCode) {
+                            var rawLogoUrl = (colLogo !== -1) ? String(menuData[j][colLogo] || "").trim() : "";
+                            var logoUrl = rawLogoUrl;
+                            if (logoUrl.indexOf('drive.google.com') !== -1) {
+                                var driveId = "";
+                                var m = logoUrl.match(/[-\w]{25,}/);
+                                if (m) driveId = m[0];
+                                if (driveId) logoUrl = "https://drive.google.com/thumbnail?id=" + driveId + "&sz=w500";
+                            }
+
+                            var isStripeEnabled = false;
+                            if (colStripe !== -1) {
+                                var stripeVal = String(menuData[j][colStripe] || "").trim().toLowerCase();
+                                // 漢数字ゼロ、白丸記号、大きな白丸、二重丸、漢字・ひらがなの「まる」を完全網羅
+                                isStripeEnabled = (stripeVal === "true" || stripeVal === "〇" || stripeVal === "○" || stripeVal === "◯" || stripeVal === "◎" || stripeVal.indexOf("true") !== -1 || stripeVal.indexOf("導入") !== -1 || stripeVal === "1" || stripeVal === "yes" || stripeVal === "on" || stripeVal.indexOf("丸") !== -1 || stripeVal.indexOf("まる") !== -1);
+                            }
+
+                            return {
+                                teamCode: targetTeamCode,
+                                logoUrl: logoUrl,
+                                themeColor: (colColor !== -1) ? String(menuData[j][colColor] || "").trim() : "#e53935",
+                                subtitleColor: (colSubColor !== -1) ? String(menuData[j][colSubColor] || "").trim() : null,
+                                calendarId: (colCal !== -1) ? String(menuData[j][colCal] || "").trim().replace(/[\s\t\n\r]/g, '') : "",
+                                enableStripe: isStripeEnabled
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * ユーティリティ：シートからデータをオブジェクト配列として取得
+ */
+function getDataFromSheet(sheet) {
+    const lastRow = sheet.getLastRow();
+    const lastCol = sheet.getLastColumn();
+    if (lastRow < 2) return [];
+    const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    return values.map(function (row) {
+        const obj = {};
+        headers.forEach(function (header, index) {
+            obj[header] = row[index];
+        });
+        return obj;
+    });
+}
+
+/**
+ * 初期セットアップ用：シート作成
+ */
+function ensureSheetsExist(ss) {
+    const sheets = [
+        { name: 'Orders', headers: ['Timestamp', 'カテゴリー', 'UserID', 'UserName', 'OrderDate', 'ProductID', 'ProductName', 'Quantity'] },
+        { name: 'Products', headers: ['ProductID', 'Name', 'Price', 'Category'] },
+        { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE_ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', '請求書PDFリンク', 'リッチメニュー状況'] },
+        { name: 'DeliveryRules', headers: ['DeliveryType', 'Dates', 'MustOrderAllDays'] },
+        { name: 'メニュー設定', headers: ['チーム記号', 'メニューID', 'チームロゴ画像URL', 'テーマカラー', 'リッチメニュードライブ画像ID', 'パスコード', 'ボタン1', 'ボタン2', 'ボタン3', 'ボタン4', 'ボタン5', 'ボタン6', '請求書テンプレートID', '内訳表示形式', 'カレンダーID', 'サブタイトル色', '当月項目1ラベル', '当月項目2ラベル', '請求書保存先フォルダID', 'カード決済導入'] },
+        { name: 'LINE受信箱', headers: ['受信日時', '送信されたお名前', 'LINEユーザーID'] }
+    ];
+    sheets.forEach(function (def) {
+        let sheet = ss.getSheetByName(def.name);
+        if (!sheet) {
+            sheet = ss.insertSheet(def.name);
+            sheet.getRange(1, 1, 1, def.headers.length).setValues([def.headers]);
+        }
+    });
+}
+
+/**
+ * スプレッドシート起動時
+ */
+function onOpen() {
+    SpreadsheetApp.getUi()
+        .createMenu('WALPASSツール')
+        .addItem('配送日を選択する', 'showDatePickerSidebar')
+        .addSeparator()
+        .addItem('【1】請求金額を計算・反映', 'updateBillingAmounts')
+        .addItem('【2】請求書PDFを一括作成', 'generateInvoicePdfs')
+        .addItem('【3】LINEで請求案内を一斉送信', 'sendMonthlyBilling')
+        .addItem('【4】送信予約をセットする', 'scheduleBilling')
+        .addItem('【5】送信予約を取消す', 'cancelSchedule')
+        .addSeparator()
+        .addItem('【6】Stripeで一括カード決済を実行', 'executeStripeBatchPayments')
+        .addSeparator()
+        .addItem('リッチメニュー状況を一括確認', 'checkAllRichMenuStatus')
+        .addItem('最新のリッチメニューを全員に反映', 'applyRichMenusToAllUsers')
+        .addToUi();
+}
+
+function showDatePickerSidebar() {
+    const html = HtmlService.createHtmlOutputFromFile('sidebar').setTitle('配送日選択').setWidth(300);
+    SpreadsheetApp.getUi().showSidebar(html);
+}
+
+function setDatesToCell(datesArrayString) {
+    SpreadsheetApp.getActiveSpreadsheet().getActiveSheet().getActiveCell().setValue(datesArrayString);
+}
+
+/**
+ * 【ステップ1】請求金額計算
+ */
+function updateBillingAmounts() {
+    var ui = SpreadsheetApp.getUi();
+    var prompt = ui.prompt('集計対象月(1-12)を入力してください');
+    if (prompt.getSelectedButton() !== ui.Button.OK) return;
+    var targetMonthNum = parseInt(prompt.getResponseText());
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var usersSheet = ss.getSheetByName("Users");
+    var ordersSheet = ss.getSheetByName("Orders");
+    if (!usersSheet || !ordersSheet) return;
+
+    var ordersData = ordersSheet.getDataRange().getValues();
+    var ordersHeaders = ordersData[0];
+    var oColID = findColIndex(ordersHeaders, 'UserID');
+    var oColQty = findColIndex(ordersHeaders, 'Quantity');
+    var oColDate = findColIndex(ordersHeaders, 'OrderDate');
+
+    var userTotals = {};
+    for (var j = 1; j < ordersData.length; j++) {
+        var date = new Date(ordersData[j][oColDate]);
+        if (date.getMonth() + 1 === targetMonthNum) {
+            var uid = String(ordersData[j][oColID]).trim();
+            userTotals[uid] = (userTotals[uid] || 0) + (Number(ordersData[j][oColQty]) || 0);
+        }
+    }
+
+    var headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+    var uColID = findColIndex(headers, 'UserID');
+    var uColPrice = findColIndex(headers, '単価');
+    var uColFixedQty = findColIndex(headers, '固定数量');
+    var colTotal = findColIndex(headers, '総合計(個数)');
+    var colBill = findColIndex(headers, '請求金額');
+    
+    var data = usersSheet.getRange(2, 1, usersSheet.getLastRow()-1, headers.length).getValues();
+    
+    var totalUpdates = [];
+    var billUpdates = [];
+    
+    data.forEach(function(row) {
+        var uid = String(row[uColID]).trim();
+        var totalOrders = userTotals[uid] || 0;
+        var fixedQty = (uColFixedQty !== -1) ? Number(row[uColFixedQty]) || 0 : 0;
+        var unitPrice = Number(row[uColPrice]) || 0;
+        
+        var billingAmount = 0;
+        if (fixedQty > 0) {
+            // 固定数量がある場合：超過分は200円、固定分は単価で計算
+            var additionalQty = Math.max(0, totalOrders - fixedQty);
+            billingAmount = (additionalQty * 200) + (fixedQty * unitPrice);
+        } else {
+            // 固定数量がない場合：単純に 合計 × 単価
+            billingAmount = totalOrders * unitPrice;
+        }
+        
+        totalUpdates.push([totalOrders]);
+        billUpdates.push([billingAmount]);
+    });
+
+    // F列（個数）とH列（請求金額）を個別に更新（G列の単価を保護）
+    usersSheet.getRange(2, colTotal + 1, totalUpdates.length, 1).setValues(totalUpdates);
+    usersSheet.getRange(2, colBill + 1, billUpdates.length, 1).setValues(billUpdates);
+    ui.alert('更新完了');
+}
+
+/**
+ * 【ステップ2】請求書PDFを一括作成（送信はしない）
+ */
+function generateInvoicePdfs() {
+    var ui = SpreadsheetApp.getUi();
+    if (ui.alert('対象者の請求書PDFを一括作成しますか？\n（すでにPDFリンクがある場合は上書きされます）', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var usersSheet = spreadsheet.getSheetByName("Users");
+    if (!usersSheet) {
+        ui.alert('エラー', 'Usersシートが見つかりません。', ui.ButtonSet.OK);
+        return;
+    }
+
+    var lastRow = usersSheet.getLastRow();
+    var maxCol = usersSheet.getLastColumn();
+    var headers = usersSheet.getRange(1, 1, 1, maxCol).getValues()[0];
+    var data = usersSheet.getRange(2, 1, lastRow - 1, maxCol).getValues();
+
+    var colName = findColIndex(headers, 'Name');
+    var colBill = findColIndex(headers, '請求金額');
+    var colPeriod = findColIndex(headers, '時期');
+    var colKana = findColIndex(headers, 'カタカナ氏名') !== -1 ? findColIndex(headers, 'カタカナ氏名') : findColIndex(headers, 'カタカナ名');
+    var colTeamCode = findColIndex(headers, 'チーム記号');
+    var colTeamName = findColIndex(headers, 'チーム名');
+    var colSent = findColIndex(headers, '請求書送信済');
+    var colPdfLink = findColIndex(headers, '請求書PDFリンク');
+
+    if (colPdfLink === -1) {
+        ui.alert('エラー', '「請求書PDFリンク」列が見つかりません。シートを更新してください。', ui.ButtonSet.OK);
+        return;
+    }
+
+    var menuSheet = spreadsheet.getSheetByName("メニュー設定");
+    var teamTemplates = {};
+    var teamSettingsMap = {};
+    if (menuSheet) {
+        var mData = menuSheet.getDataRange().getValues();
+        var mHeaders = mData[0];
+        var cT = findColIndex(mHeaders, 'チーム記号');
+        var cTemp = findColIndex(mHeaders, '請求書テンプレートID');
+        var cFormat = findColIndex(mHeaders, '内訳表示形式');
+        var cL1 = findColIndex(mHeaders, '当月項目1ラベル');
+        var cL2 = findColIndex(mHeaders, '当月項目2ラベル');
+        var cFolder = findColIndex(mHeaders, '請求書保存先フォルダID');
+
+        for (var m = 1; m < mData.length; m++) {
+            var tCode = mData[m][cT];
+            if (tCode) {
+                teamTemplates[tCode] = mData[m][cTemp];
+                teamSettingsMap[tCode] = {
+                    format: (cFormat !== -1) ? String(mData[m][cFormat] || "").trim() : "",
+                    label1: (cL1 !== -1) ? String(mData[m][cL1] || "補食パン").trim() : "補食パン",
+                    label2: (cL2 !== -1) ? String(mData[m][cL2] || "スポーツ弁当").trim() : "スポーツ弁当",
+                    folderId: (cFolder !== -1) ? String(mData[m][cFolder] || "").trim() : ""
+                };
+            }
+        }
+    }
+
+    var colBentoAmt = findColIndex(headers, 'お弁当_金額');
+    var colBentoPeriod = findColIndex(headers, 'お弁当_時期');
+    var colU1A = findColIndex(headers, 'パン未払_金額') !== -1 ? findColIndex(headers, 'パン未払_金額') : findColIndex(headers, '未払い1_金額');
+    var colU2A = findColIndex(headers, '弁当未払_金額') !== -1 ? findColIndex(headers, '弁当未払_金額') : findColIndex(headers, '未払い2_金額');
+    var colU1P = findColIndex(headers, 'パン未払_時期') !== -1 ? findColIndex(headers, 'パン未払_時期') : findColIndex(headers, '未払い1_時期');
+    var colU2P = findColIndex(headers, '弁当未払_時期') !== -1 ? findColIndex(headers, '弁当未払_時期') : findColIndex(headers, '未払い2_時期');
+
+    var createCount = 0;
+    for (var i = 0; i < data.length; i++) {
+        var currentAmount = Number(data[i][colBill]) || 0;
+        var bentoAmount = (colBentoAmt !== -1) ? Number(data[i][colBentoAmt]) || 0 : 0;
+        var unpaid1 = (colU1A !== -1) ? Number(data[i][colU1A]) || 0 : 0;
+        var unpaid2 = (colU2A !== -1) ? Number(data[i][colU2A]) || 0 : 0;
+        
+        var totalInvoiceAmount = currentAmount + bentoAmount + unpaid1 + unpaid2;
+        var isSent = (colSent !== -1) ? data[i][colSent] === true : false;
+        
+        // 合計請求金額が0円より大きく、かつ未送信の場合のみ作成
+        if (totalInvoiceAmount > 0 && !isSent) {
+            var kanjiName = String(data[i][colName] || "").trim();
+            var katakanaName = String(data[i][colKana] || "").trim();
+            var teamCode = String(data[i][colTeamCode] || "").trim();
+            var teamName = String(data[i][colTeamName] || "").trim();
+            var period = String(data[i][colPeriod] || "").trim();
+
+            var today = new Date();
+            var deadline = new Date();
+            deadline.setDate(today.getDate() + 10);
+            var dateStr = today.getFullYear() + "年" + (today.getMonth() + 1) + "月" + today.getDate() + "日";
+            var deadlineStr = deadline.getFullYear() + "年" + (deadline.getMonth() + 1) + "月" + deadline.getDate() + "日";
+
+            var teamConf = teamSettingsMap[teamCode] || { label1: "補食パン", label2: "スポーツ弁当", format: "" };
+            
+            // --- 内訳生成 ---
+            var currentMonthItems = [];
+            if (currentAmount > 0) currentMonthItems.push(teamConf.label1 + "：" + "¥" + currentAmount.toLocaleString());
+            if (bentoAmount > 0) currentMonthItems.push(teamConf.label2 + "：" + "¥" + bentoAmount.toLocaleString());
+            
+            var periodStr = period ? (period.toString().indexOf("月") === -1 ? period + "月分" : period + "分") : "当月分";
+            var breakdownStr = periodStr + "：" + currentMonthItems.join(" / ");
+            
+            var unpaidItems = [];
+            if (unpaid1 > 0) {
+                var p1 = String(data[i][colU1P] || "").trim();
+                unpaidItems.push(teamConf.label1 + (p1 ? "(" + p1 + "月分)" : "") + "：¥" + unpaid1.toLocaleString());
+            }
+            if (unpaid2 > 0) {
+                var p2 = String(data[i][colU2P] || "").trim();
+                unpaidItems.push(teamConf.label2 + (p2 ? "(" + p2 + "月分)" : "") + "：¥" + unpaid2.toLocaleString());
+            }
+            if (unpaidItems.length > 0) breakdownStr += "\n未払い分：" + unpaidItems.join(" / ");
+
+            // --- PDF生成 ---
+            var templateId = teamTemplates[teamCode] || TEMPLATE_DOC_ID;
+            var outputFolderToUse = (teamConf.folderId) ? teamConf.folderId : OUTPUT_FOLDER_ID;
+            var folder = DriveApp.getFolderById(outputFolderToUse);
+            var tempFile = DriveApp.getFileById(templateId).makeCopy("請求書_" + teamCode + "_" + period + "_" + katakanaName, folder);
+            var tempDoc = DocumentApp.openById(tempFile.getId());
+            var body = tempDoc.getBody();
+
+            body.replaceText("{Name}", kanjiName + " 選手 / 保護者様");
+            body.replaceText("{KatakanaName}", katakanaName);
+            body.replaceText("{Amount}", totalInvoiceAmount.toLocaleString());
+            body.replaceText("{Period}", period);
+            body.replaceText("{Team}", teamName);
+            body.replaceText("{TeamCode}", teamCode);
+            body.replaceText("{Date}", dateStr);
+            body.replaceText("{Deadline}", deadlineStr);
+            body.replaceText("{Breakdown}", breakdownStr);
+            tempDoc.saveAndClose();
+
+            var pdfFile = folder.createFile(tempFile.getAs('application/pdf'));
+            pdfFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+            tempFile.setTrashed(true);
+
+            // シートにURLを書き込み
+            usersSheet.getRange(i + 2, colPdfLink + 1).setValue(pdfFile.getUrl());
+            createCount++;
+        }
+    }
+    ui.alert(createCount + "件のPDF作成が完了しました。スプレッドシートで内容を確認してください。");
+}
+
+/**
+ * 【ステップ3】請求案内送信（手動）
+ */
+function sendMonthlyBilling() {
+    executeBillingSend(false);
+}
+
+/**
+ * 送信予約用（自動実行トリガーから呼ばれる）
+ */
+function autoSendMonthlyBilling() {
+    executeBillingSend(true);
+}
+
+/**
+ * 請求案内送信のコアロジック
+ */
+function executeBillingSend(isAuto) {
+    var ui = isAuto ? null : SpreadsheetApp.getUi();
+    if (!isAuto) {
+        if (ui.alert('作成済みのPDFリンクを使用して送信を開始しますか？\n（送信済みの人はスキップされます）', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+    }
+
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var usersSheet = spreadsheet.getSheetByName("Users");
+    if (!usersSheet) return;
+
+    var lastRow = usersSheet.getLastRow();
+    var maxCol = usersSheet.getLastColumn();
+    var headers = usersSheet.getRange(1, 1, 1, maxCol).getValues()[0];
+    var data = usersSheet.getRange(2, 1, lastRow - 1, maxCol).getValues();
+
+    var colName = findColIndex(headers, 'Name');
+    var colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
+    var colBill = findColIndex(headers, '請求金額');
+    var colPeriod = findColIndex(headers, '時期');
+    var colKana = findColIndex(headers, 'カタカナ氏名') !== -1 ? findColIndex(headers, 'カタカナ氏名') : findColIndex(headers, 'カタカナ名');
+    var colTeamCode = findColIndex(headers, 'チーム記号');
+    var colTeamName = findColIndex(headers, 'チーム名');
+    var colSent = findColIndex(headers, '請求書送信済');
+    var colPdfLink = findColIndex(headers, '請求書PDFリンク');
+
+    var menuSheet = spreadsheet.getSheetByName("メニュー設定");
+    var teamSettingsMap = {};
+    if (menuSheet) {
+        var mData = menuSheet.getDataRange().getValues();
+        var mHeaders = mData[0];
+        var cT = findColIndex(mHeaders, 'チーム記号');
+        var cL1 = findColIndex(mHeaders, '当月項目1ラベル');
+        var cL2 = findColIndex(mHeaders, '当月項目2ラベル');
+        for (var m = 1; m < mData.length; m++) {
+            var tCode = mData[m][cT];
+            if (tCode) {
+                teamSettingsMap[tCode] = {
+                    label1: (cL1 !== -1) ? String(mData[m][cL1] || "補食パン").trim() : "補食パン",
+                    label2: (cL2 !== -1) ? String(mData[m][cL2] || "スポーツ弁当").trim() : "スポーツ弁当"
+                };
+            }
+        }
+    }
+
+    var sendCount = 0;
+    var url = 'https://api.line.me/v2/bot/message/push';
+
+    for (var i = 0; i < data.length; i++) {
+        var lineId = String(data[i][colLineId] || "").trim();
+        var pdfUrl = String(data[i][colPdfLink] || "").trim();
+        var isSent = data[i][colSent] === true;
+
+        if (lineId && pdfUrl && !isSent) {
+            var kanjiName = String(data[i][colName] || "").trim();
+            var katakanaName = String(data[i][colKana] || "").trim();
+            var teamCode = String(data[i][colTeamCode] || "").trim();
+            var teamName = String(data[i][colTeamName] || "").trim();
+            var period = String(data[i][colPeriod] || "").trim();
+            
+            var currentAmount = Number(data[i][colBill]) || 0;
+            var colBentoAmt = findColIndex(headers, 'お弁当_金額');
+            var bentoAmount = (colBentoAmt !== -1) ? Number(data[i][colBentoAmt]) || 0 : 0;
+            var colU1A = findColIndex(headers, 'パン未払_金額') !== -1 ? findColIndex(headers, 'パン未払_金額') : findColIndex(headers, '未払い1_金額');
+            var colU2A = findColIndex(headers, '弁当未払_金額') !== -1 ? findColIndex(headers, '弁当未払_金額') : findColIndex(headers, '未払い2_金額');
+            var totalInvoiceAmount = currentAmount + bentoAmount;
+            if (colU1A !== -1) totalInvoiceAmount += (Number(data[i][colU1A]) || 0);
+            if (colU2A !== -1) totalInvoiceAmount += (Number(data[i][colU2A]) || 0);
+
+            var teamConf = teamSettingsMap[teamCode] || { label1: "補食パン", label2: "スポーツ弁当" };
+            var breakdownParts = [];
+            if (currentAmount > 0) breakdownParts.push(teamConf.label1 + ":¥" + currentAmount.toLocaleString());
+            if (bentoAmount > 0) breakdownParts.push(teamConf.label2 + ":¥" + bentoAmount.toLocaleString());
+            var periodStr = period ? (period.toString().indexOf("月") === -1 ? period + "月分" : period + "分") : "当月分";
+            var breakdownStr = periodStr + ":" + breakdownParts.join("/");
+
+            var today = new Date();
+            var deadline = new Date();
+            deadline.setDate(today.getDate() + 10);
+            var deadlineStr = deadline.getFullYear() + "年" + (deadline.getMonth() + 1) + "月" + deadline.getDate() + "日";
+
+            var flexMessage = {
+                "type": "bubble",
+                "header": {
+                    "type": "box", "layout": "vertical",
+                    "contents": [
+                        { "type": "text", "text": period + "分 請求書のご案内", "weight": "bold", "color": "#1DB446", "size": "xl" },
+                        { "type": "text", "text": teamName, "size": "md", "color": "#666666", "margin": "md" },
+                        { "type": "text", "text": kanjiName + " 選手 / 保護者様", "size": "md", "weight": "bold" }
+                    ]
+                },
+                "body": {
+                    "type": "box", "layout": "vertical",
+                    "contents": [
+                        { "type": "separator", "margin": "md" },
+                        {
+                            "type": "box", "layout": "horizontal", "margin": "lg",
+                            "contents": [
+                                { "type": "text", "text": "ご請求金額", "size": "md", "color": "#888888", "gravity": "center" },
+                                { "type": "text", "text": "¥" + totalInvoiceAmount.toLocaleString(), "size": "xxl", "weight": "bold", "color": "#E63946", "align": "end" }
+                            ]
+                        },
+                        { "type": "text", "text": "▼ 内訳確認等は下記PDFより", "size": "sm", "color": "#888888", "margin": "lg" },
+                        { "type": "separator", "margin": "lg" },
+                        {
+                            "type": "box", "layout": "horizontal", "margin": "md",
+                            "contents": [
+                                { "type": "text", "text": "お振込期限", "size": "sm", "color": "#888888", "gravity": "center" },
+                                { "type": "text", "text": deadlineStr, "size": "md", "color": "#555555", "align": "end" }
+                            ]
+                        }
+                    ]
+                },
+                "footer": {
+                    "type": "box", "layout": "vertical", "spacing": "sm",
+                    "contents": [
+                        {
+                            "type": "button", "style": "primary", "color": "#1DB446",
+                            "action": { "type": "uri", "label": "請求書PDFを表示", "uri": pdfUrl }
+                        },
+                        { "type": "text", "text": "振込名義：" + teamCode + period.replace(/[^0-9]/g, '') + " " + katakanaName, "size": "sm", "color": "#888888", "align": "center", "margin": "sm" }
+                    ]
+                }
+            };
+
+            // IDをカンマで分割
+            var ids = lineId.replace(/，/g, ",").split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s !== ""; });
+            
+            // 請求書の送信対象を決定（2つ以上ある場合は1番目の「子」を飛ばして2番目以降の「親」に送る）
+            var targets = [];
+            if (ids.length > 1) {
+                targets = ids.slice(1); // 2番目以降（親）
+            } else if (ids.length === 1) {
+                targets = ids; // 1つだけならそのまま（本人のみ）
+            }
+
+            var anySuccess = false;
+            targets.forEach(function(targetId) {
+                var res = UrlFetchApp.fetch(url, {
+                    'method': 'post',
+                    'headers': { "Authorization": "Bearer " + channelToken },
+                    'contentType': 'application/json',
+                    'payload': JSON.stringify({ 'to': targetId, 'messages': [{ 'type': 'flex', 'altText': "請求書が届きました", 'contents': flexMessage }] }),
+                    'muteHttpExceptions': true
+                });
+
+                if (res.getResponseCode() === 200) {
+                    anySuccess = true;
+                } else {
+                    console.error("送信失敗: " + kanjiName + " (ID: " + targetId + ") - 応答コード: " + res.getResponseCode() + " 内容: " + res.getContentText());
+                }
+            });
+
+            if (anySuccess) {
+                usersSheet.getRange(i + 2, colSent + 1).setValue(true);
+                sendCount++;
+            }
+        }
+    }
+    
+    if (isAuto) {
+        console.log(sendCount + "件送信しました（自動配信）。");
+        PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TIME');
+    } else {
+        ui.alert(sendCount + "件送信しました。");
+    }
+}
+
+/**
+ * 送信予約をセットする
+ */
+function scheduleBilling() {
+    var ui = SpreadsheetApp.getUi();
+    var scheduledTime = PropertiesService.getScriptProperties().getProperty('SCHEDULED_SEND_TIME');
+    var currentInfo = scheduledTime ? "\n\n現在 【" + scheduledTime + "】 に予約されています。" : "";
+    
+    var response = ui.prompt('送信予約をセット', '配信したい日時を入力してください（形式: MM/DD HH:mm）\n例: 05/06 09:00' + currentInfo, ui.ButtonSet.OK_CANCEL);
+    if (response.getSelectedButton() !== ui.Button.OK) return;
+    
+    var input = response.getResponseText().trim();
+    var match = input.match(/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{1,2})$/);
+    if (!match) {
+        ui.alert('エラー', '形式が正しくありません。 (MM/DD HH:mm)', ui.ButtonSet.OK);
+        return;
+    }
+    
+    var now = new Date();
+    var month = parseInt(match[1]) - 1;
+    var day = parseInt(match[2]);
+    var hour = parseInt(match[3]);
+    var minute = parseInt(match[4]);
+    
+    var targetDate = new Date(now.getFullYear(), month, day, hour, minute);
+    if (targetDate < now) {
+        // 年をまたぐ可能性を考慮
+        targetDate.setFullYear(now.getFullYear() + 1);
+    }
+    
+    // 既存の予約を削除
+    cancelSchedule(true);
+    
+    // 新しいトリガーを作成
+    ScriptApp.newTrigger('autoSendMonthlyBilling')
+        .timeBased()
+        .at(targetDate)
+        .create();
+    
+    var timeStr = Utilities.formatDate(targetDate, "Asia/Tokyo", "yyyy/MM/dd HH:mm");
+    PropertiesService.getScriptProperties().setProperty('SCHEDULED_SEND_TIME', timeStr);
+    
+    ui.alert('予約完了', timeStr + ' に送信予約をセットしました。\n※実行前に【2】PDF作成を忘れずに完了させてください。', ui.ButtonSet.OK);
+}
+
+/**
+ * 送信予約を取消す
+ */
+function cancelSchedule(isSilent) {
+    var triggers = ScriptApp.getProjectTriggers();
+    var count = 0;
+    for (var i = 0; i < triggers.length; i++) {
+        if (triggers[i].getHandlerFunction() === 'autoSendMonthlyBilling') {
+            ScriptApp.deleteTrigger(triggers[i]);
+            count++;
+        }
+    }
+    PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TIME');
+    
+    if (!isSilent) {
+        var ui = SpreadsheetApp.getUi();
+        ui.alert('予約取消', count + '件の予約を取り消しました。', ui.ButtonSet.OK);
+    }
+}
+
+/**
+ * 管理画面からの編集検知
+ */
+function handleSheetEdit(e) {
+    try {
+        var range = e.range;
+        var sheet = range.getSheet();
+        if (sheet.getName() !== 'Users') return;
+        var row = range.getRow();
+        var col = range.getColumn();
+        if (row < 2) return;
+
+        var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+        var colLineId = findColIndex(headers, 'LINE_ID');
+        var colTeam = findColIndex(headers, 'チーム記号');
+        
+        if (col === (colLineId + 1) || col === (colTeam + 1)) {
+            var lineId = String(sheet.getRange(row, colLineId + 1).getValue()).trim();
+            var teamCode = String(sheet.getRange(row, colTeam + 1).getValue()).trim();
+            if (lineId && teamCode) {
+                var menuConfig = getRichMenuConfig(teamCode);
+                if (menuConfig && menuConfig.richMenuId) {
+                    applyRichMenuToUser(lineId, menuConfig.richMenuId);
+                }
+            }
+        }
+    } catch(err) {}
+}
+
+/**
+ * リッチメニュー作成機能
+ */
+function createApiRichMenus() {
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+    if (!channelToken) { console.log("Token missing"); return; }
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('メニュー設定');
+    if (!sheet) return;
+    var lastRow = sheet.getLastRow();
+    if (lastRow < 2) return;
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    var colT = findColIndex(headers, 'チーム記号');
+    var colM = findColIndex(headers, 'メニューID') !== -1 ? findColIndex(headers, 'メニューID') : findColIndex(headers, 'リッチメニューID');
+    var colD = findColIndex(headers, 'リッチメニュードライブ画像ID');
+    var btnCols = []; for (var b=1; b<=6; b++) btnCols.push(findColIndex(headers, 'ボタン'+b));
+    var data = sheet.getRange(2, 1, lastRow-1, headers.length).getValues();
+
+    for (var i = 0; i < data.length; i++) {
+        var team = String(data[i][colT]||"").trim();
+        var menuId = String(data[i][colM]||"").trim();
+        var driveId = String(data[i][colD]||"").trim();
+        if (team && driveId && !menuId) {
+            console.log("Creating menu for " + team);
+            var areas = []; var gridW = [833, 834, 833]; var gridH = 843;
+            var liffUrl = "https://liff.line.me/2009233341-VFgBMdDu?team=" + team;
+            for (var r=0; r<2; r++) {
+               for (var c=0; c<3; c++) {
+                   var url = (btnCols[r*3+c] !== -1) ? String(data[i][btnCols[r*3+c]]||"").trim() : "";
+                   var xOffset = 0; for (var k=0; k<c; k++) xOffset += gridW[k];
+                   areas.push({
+                       "bounds": { "x": xOffset, "y": r*gridH, "width": gridW[c], "height": gridH },
+                       "action": { "type": "uri", "uri": url || liffUrl }
+                   });
+               }
+            }
+            var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/richmenu', {
+                'method': 'post', 'headers': { 'Authorization': 'Bearer ' + channelToken, 'Content-Type': 'application/json' },
+                'payload': JSON.stringify({ "size": { "width": 2500, "height": 1686 }, "selected": true, "name": team + "Menu", "chatBarText": "メニュー", "areas": areas }),
+                'muteHttpExceptions': true
+            });
+            if (res.getResponseCode() === 200) {
+                var newId = JSON.parse(res.getContentText()).richMenuId;
+                var blob = DriveApp.getFileById(driveId).getBlob();
+                var upload = UrlFetchApp.fetch('https://api-data.line.me/v2/bot/richmenu/'+newId+'/content', {
+                    'method': 'post', 'headers': { 'Authorization': 'Bearer ' + channelToken, 'Content-Type': blob.getContentType() },
+                    'payload': blob.getBytes(), 'muteHttpExceptions': true
+                });
+                if (upload.getResponseCode() === 200) {
+                    sheet.getRange(i+2, colM+1).setValue(newId);
+                    console.log("Success: " + team);
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 【重要】登録済みの全ユーザーに対して、最新のリッチメニューを強制的に反映し直す
+ * 反映失敗時は具体的な理由（User not found等）を記録する
+ */
+/**
+ * 【重要】登録済みの全ユーザーに対して、最新のリッチメニューを強制的に反映し直す
+ * 反映失敗時は具体的な理由（User not found等）を記録する
+ */
+function applyRichMenusToAllUsers() {
+    var ui = SpreadsheetApp.getUi();
+    var response = ui.alert('一括反映の確認', '全ユーザーにリッチメニューを適用し直します。よろしいですか？（未反映の方のみ順次実行します）', ui.ButtonSet.YES_NO);
+    if (response !== ui.Button.YES) return;
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var usersSheet = ss.getSheetByName("Users");
+    if (!usersSheet) return;
+
+    var lastRow = usersSheet.getLastRow();
+    if (lastRow < 2) return;
+
+    var headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+    var data = usersSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+
+    var colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
+    var colTeamCode = findColIndex(headers, 'チーム記号');
+    var colStatus = findColIndex(headers, 'リッチメニュー状況');
+
+    if (colLineId === -1 || colTeamCode === -1) {
+        ui.alert("列定義が不足しています。");
+        return;
+    }
+
+    // 高速化：設定を一括取得
+    var configMap = getRichMenuConfigsMap();
+    
+    // 高速化：書き込み用配列を準備
+    var statusRange = usersSheet.getRange(2, colStatus + 1, lastRow - 1, 1);
+    var statusValues = statusRange.getValues();
+
+    var count = 0;
+    for (var i = 0; i < data.length; i++) {
+        var lineId = String(data[i][colLineId] || "").trim();
+        var teamCode = String(data[i][colTeamCode] || "").trim();
+        var currentStatusValue = String(statusValues[i][0]).trim();
+
+        // 既に反映済み（✅で始まる）の場合はスキップ
+        if (currentStatusValue.indexOf("✅") === 0) {
+            continue;
+        }
+
+        var currentStatus = "";
+
+        if (lineId && teamCode) {
+            var menuConfig = configMap[teamCode] || null;
+            if (menuConfig && menuConfig.richMenuId) {
+                var ids = lineId.replace(/，/g, ",").split(',').map(function(s) { 
+                    return String(s).replace(/[\s\t\n\r　\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '').trim(); 
+                }).filter(function(s) { return s !== ""; });
+                
+                var allSuccess = true;
+                var pushDetails = [];
+                ids.forEach(function(tid) {
+                    var res = applyRichMenuToUser(tid, menuConfig.richMenuId);
+                    if (res.success) {
+                        count++;
+                    } else {
+                        allSuccess = false;
+                        pushDetails.push("Err:" + res.message);
+                    }
+                    // 帯域幅制限（Rate Limit）を避けるために少し待機
+                    Utilities.sleep(200);
+                });
+                
+                if (allSuccess) {
+                    currentStatus = "✅反映済み";
+                } else {
+                    currentStatus = "⚠️一部失敗 (" + pushDetails.join("/") + ")";
+                }
+            } else {
+                currentStatus = "⚠️設定不備(ID無) [" + teamCode + "]";
+            }
+        } else {
+            currentStatus = "⚠️情報不足";
+        }
+
+        // 配列を更新
+        statusValues[i][0] = currentStatus;
+    }
+    
+    // 高速化：一括書き込み
+    statusRange.setValues(statusValues);
+    SpreadsheetApp.flush();
+    ui.alert("反映処理が終了しました", count + "枚のメニュー切替に成功しました。", ui.ButtonSet.OK);
+}
+
+function checkRichMenuStatusForRawData(lineId, teamCode, cachedMenuConfig) {
+    if (!lineId || !teamCode) return "未設定";
+
+    var menuConfig = cachedMenuConfig || getRichMenuConfig(teamCode);
+    var expectedMenuId = menuConfig ? menuConfig.richMenuId : null;
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+
+    var ids = lineId.replace(/，/g, ",").split(',').map(function(s) { 
+        return String(s).replace(/[\s\t\n\r　\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '').trim(); 
+    }).filter(function(s) { return s !== ""; });
+    
+    if (ids.length === 0) return "❌ID形式不正";
+
+    var statusParts = [];
+    var lastErrorCode = "0";
+
+    ids.forEach(function(id, idx) {
+        var label = (ids.length > 1) ? (idx === 0 ? "子:" : "親:") : "";
+        
+        // 友達か確認（失敗してもリッチメニューの紐付けが優先）
+        var profileOk = false;
+        try {
+            var pRes = UrlFetchApp.fetch('https://api.line.me/v2/bot/user/' + id + '/profile', {
+                'headers': { 'Authorization': 'Bearer ' + channelToken }, 'muteHttpExceptions': true
+            });
+            if (pRes.getResponseCode() === 200) profileOk = true;
+        } catch(e) {}
+
+        // リッチメニューの紐付け実態を最優先で確認
+        var res = getBoundRichMenuId(id);
+        if (res.status === 200) {
+            // メニューが紐付いていれば、その時点で実態として「OK」
+            if (expectedMenuId && res.richMenuId === expectedMenuId) {
+                statusParts.push(label + "✅反映済み");
+            } else {
+                statusParts.push(label + "⚠️旧メニューあり");
+            }
+        } else {
+            // 紐付けがない場合
+            if (profileOk) {
+                // 友達だけどメニューがない ＝ 送付待ち
+                statusParts.push(label + "❌送付待ち");
+            } else {
+                // プロフィールもメニューもダメ ＝ 友達登録がないかID間違い
+                statusParts.push(label + "⚠️要友達登録");
+            }
+        }
+    });
+
+    return statusParts.join(", ");
+}
+
+
+/**
+ * Googleカレンダーからイベント取得
+ */
+function getCalendarEvents(calendarId) {
+    try {
+        if (!calendarId) return [];
+        var cal = CalendarApp.getCalendarById(calendarId);
+        if (!cal) return { error: "Not found" };
+        var now = new Date();
+        var events = cal.getEvents(new Date(now.getFullYear(), now.getMonth()-1, 1), new Date(now.getFullYear(), now.getMonth()+2, 0));
+        return events.map(function(e) {
+            return {
+                title: e.getTitle(),
+                start: e.getStartTime().toISOString(),
+                end: e.getEndTime().toISOString(),
+                color: getHexColorForGCalIndex(e.getColor()),
+                allDay: e.isAllDayEvent()
+            };
+        });
+    } catch (e) { return { error: e.toString() }; }
+}
+
+function getHexColorForGCalIndex(index) {
+    var colors = { "": "#3a87ad", "1": "#7986cb", "2": "#33b679", "3": "#8e24aa", "4": "#e67c73", "5": "#fbc02d", "6": "#f4511e", "7": "#039be5", "8": "#616161", "9": "#3f51b5", "10": "#32b780", "11": "#d50000" };
+    return colors[String(index)] || colors[""];
+}
+
+// =========================================================================
+// === [V2.2 Stripe 決済基盤統合] クレジットカード登録・消込・自動一括決済 ===
+// =========================================================================
+
+function getStripeApiKey() {
+    var key = PropertiesService.getScriptProperties().getProperty('STRIPE_API_KEY');
+    if (!key) {
+        console.error("Critical: STRIPE_API_KEY is not set in Script Properties.");
+    }
+    return key || "";
+}
+
+/**
+ * リッチメニューまたはアプリ内導線から呼ばれる：ユーザー専用のカード登録URLを発行
+ */
+function getStripeSetupUrl(lineId, teamCode) {
+    var result = { success: false, url: "", message: "不明なエラー" };
+    try {
+        if (!lineId) {
+            result.message = "LINE IDが指定されていません。";
+            return result;
+        }
+
+        var ss = SpreadsheetApp.getActiveSpreadsheet();
+        var usersSheet = ss.getSheetByName('Users');
+        if (!usersSheet) {
+            result.message = "Usersシートが見つかりません。";
+            return result;
+        }
+
+        var lastRow = usersSheet.getLastRow();
+        if (lastRow < 2) {
+            result.message = "ユーザーデータが存在しません。";
+            return result;
+        }
+
+        var headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+        var colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
+        var colUserId = findColIndex(headers, 'UserID');
+        var colName = findColIndex(headers, 'Name');
+        
+        // ヘッダーにStripe関連列がなければ動的に確保する（絶対思想：既存構造への敬意と拡張性）
+        var colStripeCustId = findColIndex(headers, 'Stripe顧客ID');
+        var colCardStatus = findColIndex(headers, 'カード登録状況');
+        var colPayStatus = findColIndex(headers, '当月決済ステータス');
+
+        if (colStripeCustId === -1 || colCardStatus === -1 || colPayStatus === -1) {
+            // 足りない列をヘッダーの末尾に追加
+            var addedHeaders = [];
+            if (colStripeCustId === -1) addedHeaders.push("Stripe顧客ID");
+            if (colCardStatus === -1) addedHeaders.push("カード登録状況");
+            if (colPayStatus === -1) addedHeaders.push("当月決済ステータス");
+
+            var nextCol = headers.length + 1;
+            usersSheet.getRange(1, nextCol, 1, addedHeaders.length).setValues([addedHeaders]);
+            SpreadsheetApp.flush();
+            
+            // ヘッダー配列を再取得してインデックスを再解決
+            headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+            colStripeCustId = findColIndex(headers, 'Stripe顧客ID');
+            colCardStatus = findColIndex(headers, 'カード登録状況');
+            colPayStatus = findColIndex(headers, '当月決済ステータス');
+        }
+
+        var data = usersSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+        var targetRowIndex = -1;
+        var sheetUserId = "";
+        var sheetUserName = "";
+        var stripeCustId = "";
+
+        // 極限クレンジング照合
+        for (var i = 0; i < data.length; i++) {
+            var sheetLineIdValue = String(data[i][colLineId] || "").replace(/，/g, ",").trim();
+            var sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
+            if (sheetLineIds.indexOf(lineId) !== -1) {
+                targetRowIndex = i + 2; // 1-indexedかつヘッダー分
+                sheetUserId = String(data[i][colUserId] || "").trim();
+                sheetUserName = String(data[i][colName] || "").trim();
+                stripeCustId = String(data[i][colStripeCustId] || "").trim();
+                break;
+            }
+        }
+
+        if (targetRowIndex === -1) {
+            result.message = "対象のLINEアカウントに紐づくユーザーが見つかりません。先に初期登録を完了してください。";
+            return result;
+        }
+
+        var apiKey = getStripeApiKey();
+        if (!apiKey) {
+            result.message = "決済システムのAPIキーが設定されていません。";
+            return result;
+        }
+
+        // ① Stripe顧客IDがなければ新規作成
+        if (!stripeCustId || stripeCustId.indexOf("cus_") !== 0) {
+            var newCustObj = createStripeCustomer(sheetUserId, sheetUserName, lineId, apiKey);
+            if (!newCustObj.success) {
+                result.message = "顧客の作成に失敗しました: " + newCustObj.error;
+                return result;
+            }
+            stripeCustId = newCustObj.id;
+            // シートへ即時書き込み
+            usersSheet.getRange(targetRowIndex, colStripeCustId + 1).setValue(stripeCustId);
+            usersSheet.getRange(targetRowIndex, colCardStatus + 1).setValue("URL発行済 (未登録)");
+            SpreadsheetApp.flush();
+        }
+
+        // ② その顧客IDを使って Setup Session のURLを発行
+        var sessionObj = createStripeSetupSession(stripeCustId, teamCode, apiKey);
+        if (!sessionObj.success) {
+            result.message = "登録セッションの発行に失敗しました: " + sessionObj.error;
+            return result;
+        }
+
+        result.success = true;
+        result.url = sessionObj.url;
+        result.message = "URLの発行に成功しました。";
+        return result;
+
+    } catch (e) {
+        console.error("getStripeSetupUrl error:", e);
+        result.message = "サーバー処理エラー: " + String(e);
+        return result;
+    }
+}
+
+/**
+ * Stripe Customer を新規作成するヘルパー関数
+ */
+function createStripeCustomer(userId, userName, lineId, apiKey) {
+    try {
+        var url = "https://api.stripe.com/v1/customers";
+        var payload = {
+            name: userName || "未設定",
+            description: "WALPASS UserID: " + (userId || "なし") + " / LINE: " + (lineId || "なし")
+        };
+        
+        var options = {
+            method: "post",
+            headers: { "Authorization": "Bearer " + apiKey },
+            payload: payload,
+            muteHttpExceptions: true
+        };
+
+        var response = UrlFetchApp.fetch(url, options);
+        var code = response.getResponseCode();
+        var text = response.getContentText();
+
+        if (code === 200) {
+            var json = JSON.parse(text);
+            return { success: true, id: json.id };
+        } else {
+            var msg = "HTTP " + code;
+            try { var errJson = JSON.parse(text); if (errJson.error && errJson.error.message) msg = errJson.error.message; } catch(e){}
+            return { success: false, error: msg };
+        }
+    } catch (e) {
+        return { success: false, error: String(e) };
+    }
+}
+
+/**
+ * Stripe Checkout Session (Setupモード) を作成するヘルパー関数
+ */
+function createStripeSetupSession(customerId, teamCode, apiKey) {
+    try {
+        var url = "https://api.stripe.com/v1/checkout/sessions";
+        var webAppUrl = ScriptApp.getService().getUrl();
+        
+        // 消込用パラメータ付きのリダイレクトURLを構築
+        var successUrl = webAppUrl + "?mode=payment_success&session_id={CHECKOUT_SESSION_ID}";
+        if (teamCode) successUrl += "&team=" + encodeURIComponent(teamCode);
+
+        // 配列パラメータをフラットなキーとして指定（Stripeの標準フォーム要件に準拠）
+        var payload = {
+            customer: customerId,
+            mode: "setup",
+            "payment_method_types[0]": "card",
+            success_url: successUrl,
+            cancel_url: webAppUrl + (teamCode ? "?team=" + encodeURIComponent(teamCode) : "")
+        };
+
+        var options = {
+            method: "post",
+            headers: { "Authorization": "Bearer " + apiKey },
+            payload: payload,
+            muteHttpExceptions: true
+        };
+
+        var response = UrlFetchApp.fetch(url, options);
+        var code = response.getResponseCode();
+        var text = response.getContentText();
+
+        if (code === 200) {
+            var json = JSON.parse(text);
+            return { success: true, url: json.url };
+        } else {
+            var msg = "HTTP " + code;
+            try { var errJson = JSON.parse(text); if (errJson.error && errJson.error.message) msg = errJson.error.message; } catch(e){}
+            return { success: false, error: msg };
+        }
+    } catch (e) {
+        return { success: false, error: String(e) };
+    }
+}
+
+/**
+ * リダイレクト受け取り時：Stripeセッションを検証し、自動消込を行う
+ */
+function confirmStripePaymentSuccess(sessionId) {
+    try {
+        var apiKey = getStripeApiKey();
+        if (!apiKey || !sessionId) return;
+
+        var url = "https://api.stripe.com/v1/checkout/sessions/" + encodeURIComponent(sessionId);
+        var options = {
+            method: "get",
+            headers: { "Authorization": "Bearer " + apiKey },
+            muteHttpExceptions: true
+        };
+
+        var response = UrlFetchApp.fetch(url, options);
+        if (response.getResponseCode() === 200) {
+            var json = JSON.parse(response.getContentText());
+            var customerId = json.customer;
+            if (customerId) {
+                // シートを検索して消込
+                var ss = SpreadsheetApp.getActiveSpreadsheet();
+                var sheet = ss.getSheetByName('Users');
+                if (!sheet) return;
+
+                var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+                var colCustId = findColIndex(headers, 'Stripe顧客ID');
+                var colStatus = findColIndex(headers, 'カード登録状況');
+
+                if (colCustId !== -1 && colStatus !== -1) {
+                    var lastRow = sheet.getLastRow();
+                    if (lastRow < 2) return;
+                    var custIds = sheet.getRange(2, colCustId + 1, lastRow - 1, 1).getValues();
+                    for (var i = 0; i < custIds.length; i++) {
+                        if (String(custIds[i][0]).trim() === customerId) {
+                            sheet.getRange(i + 2, colStatus + 1).setValue("✅ 登録済み");
+                            SpreadsheetApp.flush();
+                            console.log("Auto-reconciliation successful for customer: " + customerId);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    } catch (e) {
+        console.error("confirmStripePaymentSuccess error:", e);
+    }
+}
+
+/**
+ * 管理者メニューから実行：月末の一括カード決済処理（二段構えリカバリー設計）
+ */
+function executeStripeBatchPayments() {
+    var ui = SpreadsheetApp.getUi();
+    var response = ui.alert('【一括カード決済実行】', 
+        'Usersシートの「請求金額」が0円より大きく、かつStripe顧客IDが存在する全ユーザーに対して決済を実行します。\nよろしいですか？', 
+        ui.ButtonSet.YES_NO);
+    if (response !== ui.Button.YES) return;
+
+    var apiKey = getStripeApiKey();
+    if (!apiKey) {
+        ui.alert('エラー', 'スクリプトプロパティに STRIPE_API_KEY が設定されていません。', ui.ButtonSet.OK);
+        return;
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('Users');
+    if (!sheet) {
+        ui.alert('エラー', 'Usersシートが見つかりません。', ui.ButtonSet.OK);
+        return;
+    }
+
+    var lastRow = sheet.getLastRow();
+    if (lastRow < 2) {
+        ui.alert('通知', '対象者がいません。', ui.ButtonSet.OK);
+        return;
+    }
+
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    var colName = findColIndex(headers, 'Name');
+    var colLineId = findColIndex(headers, 'LINE_ID');
+    var colBill = findColIndex(headers, '請求金額');
+    var colBento = findColIndex(headers, 'お弁当_金額');
+    var colBentoMibarai = findColIndex(headers, '弁当未払_金額');
+    var colPanMibarai = findColIndex(headers, 'パン未払_金額');
+    var colCustId = findColIndex(headers, 'Stripe顧客ID');
+    var colCardStatus = findColIndex(headers, 'カード登録状況');
+    var colPayStatus = findColIndex(headers, '当月決済ステータス');
+
+    if (colBill === -1 || colCustId === -1 || colPayStatus === -1) {
+        ui.alert('エラー', 'Stripe顧客IDまたは請求金額の列が見つかりません。列定義を確認してください。', ui.ButtonSet.OK);
+        return;
+    }
+
+    var data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+    var payStatusRange = sheet.getRange(2, colPayStatus + 1, lastRow - 1, 1);
+    var payStatusValues = payStatusRange.getValues();
+
+    var successCount = 0;
+    var errorCount = 0;
+    var skippedCount = 0;
+
+    // LINE通知用のチャンネルトークンをフォールバック付きで取得
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+
+    for (var i = 0; i < data.length; i++) {
+        var userName = String(data[i][colName] || "").trim();
+        var lineUserId = colLineId !== -1 ? String(data[i][colLineId] || "").trim() : "";
+        var custId = String(data[i][colCustId] || "").trim();
+        var cardStatus = colCardStatus !== -1 ? String(data[i][colCardStatus] || "").trim() : "";
+        var currentPayStatus = String(payStatusValues[i][0]).trim();
+
+        // ★各項目の自動合算処理
+        var billPan = Number(data[i][colBill]) || 0;
+        var billBento = colBento !== -1 ? (Number(data[i][colBento]) || 0) : 0;
+        var billBentoMibarai = colBentoMibarai !== -1 ? (Number(data[i][colBentoMibarai]) || 0) : 0;
+        var billPanMibarai = colPanMibarai !== -1 ? (Number(data[i][colPanMibarai]) || 0) : 0;
+        // Stripe APIは小数を許容しないため、必ず完全な整数(Integer)へ丸める
+        var totalAmount = Math.round(billPan + billBento + billBentoMibarai + billPanMibarai);
+
+        // 既に成功している場合は二重引き落とし防止のため絶対にスキップ
+        if (currentPayStatus.indexOf("✅決済完了") === 0) {
+            skippedCount++;
+            continue;
+        }
+
+        if (totalAmount > 0 && custId.indexOf("cus_") === 0) {
+            // ★二段構えリカバリー強化：Customerに紐づく具体的なカードID(pm_...)を自動取得して明示指定する
+            var pmUrl = "https://api.stripe.com/v1/payment_methods?customer=" + encodeURIComponent(custId) + "&type=card";
+            var pmRes = UrlFetchApp.fetch(pmUrl, {
+                method: "get",
+                headers: { "Authorization": "Bearer " + apiKey },
+                muteHttpExceptions: true
+            });
+            var targetPmId = "";
+            if (pmRes.getResponseCode() === 200) {
+                try {
+                    var pmJson = JSON.parse(pmRes.getContentText());
+                    if (pmJson.data && pmJson.data.length > 0) {
+                        targetPmId = pmJson.data[0].id; // 最新の登録カード手段を取得
+                    }
+                } catch(e){}
+            }
+
+            var url = "https://api.stripe.com/v1/payment_intents";
+            var payload = {
+                customer: custId,
+                amount: totalAmount.toFixed(0),
+                currency: "jpy",
+                off_session: "true",
+                confirm: "true"
+            };
+
+            // 取得したカードIDがあれば明示指定（Stripeの missing a payment method エラーを完全回避）
+            if (targetPmId) {
+                payload.payment_method = targetPmId;
+            }
+
+            var options = {
+                method: "post",
+                headers: { "Authorization": "Bearer " + apiKey },
+                payload: payload,
+                muteHttpExceptions: true
+            };
+
+            var res = UrlFetchApp.fetch(url, options);
+            var code = res.getResponseCode();
+            var text = res.getContentText();
+
+            if (code === 200) {
+                // 明細サマリー付きのログを残す
+                var breakdownStr = "パン:" + billPan;
+                if (billBento > 0) breakdownStr += "/弁当:" + billBento;
+                if (billPanMibarai > 0) breakdownStr += "/パン未払:" + billPanMibarai;
+                if (billBentoMibarai > 0) breakdownStr += "/弁当未払:" + billBentoMibarai;
+
+                payStatusValues[i][0] = "✅決済完了 (" + totalAmount + "円) [" + breakdownStr + "]";
+                
+                if (colCardStatus !== -1 && cardStatus !== "✅ 登録済み") {
+                    sheet.getRange(i + 2, colCardStatus + 1).setValue("✅ 登録済み");
+                }
+                successCount++;
+
+                // ★相手側（保護者・選手）への明細付きLINE自動通知
+                if (channelToken && lineUserId.indexOf('U') === 0) {
+                    try {
+                        // Stripeのデジタル領収書・明細レシートURLを安全に探索して抽出
+                        var resJson = JSON.parse(text);
+                        var receiptUrl = "";
+                        if (resJson.charges && resJson.charges.data && resJson.charges.data.length > 0) {
+                            receiptUrl = resJson.charges.data[0].receipt_url || "";
+                        }
+                        if (!receiptUrl && resJson.latest_charge) {
+                            var chRes = UrlFetchApp.fetch("https://api.stripe.com/v1/charges/" + encodeURIComponent(resJson.latest_charge), {
+                                method: "get",
+                                headers: { "Authorization": "Bearer " + apiKey },
+                                muteHttpExceptions: true
+                            });
+                            if (chRes.getResponseCode() === 200) {
+                                try { receiptUrl = JSON.parse(chRes.getContentText()).receipt_url || ""; } catch(e){}
+                            }
+                        }
+
+                        // ★通知メッセージを極上のリッチUI（Flex Message）で組み立てる
+                        var flexBubble = {
+                            type: "bubble",
+                            size: "mega",
+                            body: {
+                                type: "box",
+                                layout: "vertical",
+                                paddingAll: "25px",
+                                contents: [
+                                    // ヘッダータイトル
+                                    { type: "text", text: "決済完了のご案内", weight: "bold", color: "#4CAF50", size: "xl" },
+                                    // 選手名
+                                    { type: "text", text: userName + " 選手 / 保護者様", weight: "bold", size: "md", margin: "md", color: "#333333" },
+                                    // 区切り線
+                                    { type: "separator", margin: "xl" },
+                                    // 金額エリア
+                                    {
+                                        type: "box",
+                                        layout: "horizontal",
+                                        margin: "xl",
+                                        contents: [
+                                            { type: "text", text: "合計引き落とし額", size: "sm", color: "#666666", gravity: "center" },
+                                            { type: "text", text: "￥" + totalAmount.toLocaleString(), size: "xxl", color: "#d9534f", weight: "bold", align: "end" }
+                                        ]
+                                    },
+                                    // 内訳の案内
+                                    { type: "text", text: "▼ 内訳詳細および領収書は下記ボタンより", size: "xs", color: "#888888", margin: "md" },
+                                    { type: "separator", margin: "md" },
+                                    // お支払い方法
+                                    {
+                                        type: "box",
+                                        layout: "horizontal",
+                                        margin: "md",
+                                        contents: [
+                                            { type: "text", text: "お支払方法", size: "sm", color: "#666666" },
+                                            { type: "text", text: "カード自動決済", size: "sm", color: "#333333", align: "end" }
+                                        ]
+                                    },
+                                    // ボタン（Stripe公式領収書へリンク）
+                                    {
+                                        type: "button",
+                                        style: "primary",
+                                        color: "#4CAF50",
+                                        margin: "xl",
+                                        action: {
+                                            type: "uri",
+                                            label: "領収書・明細を表示",
+                                            uri: receiptUrl || "https://stripe.com" // URLがない場合の安全フォールバック
+                                        }
+                                    }
+                                ]
+                            }
+                        };
+
+                        var pushUrl = "https://api.line.me/v2/bot/message/push";
+                        var pushPayload = {
+                            to: lineUserId,
+                            messages: [{
+                                type: "flex",
+                                altText: "【WALPASS】決済完了のご案内（￥" + totalAmount.toLocaleString() + "）",
+                                contents: flexBubble
+                            }]
+                        };
+                        UrlFetchApp.fetch(pushUrl, {
+                            method: "post",
+                            headers: { "Authorization": "Bearer " + channelToken },
+                            contentType: "application/json",
+                            payload: JSON.stringify(pushPayload),
+                            muteHttpExceptions: true
+                        });
+                    } catch(e) { console.error("LINE notification error:", e); }
+                }
+            } else {
+                var errReason = "失敗";
+                try { 
+                    var errJson = JSON.parse(text); 
+                    if (errJson.error && errJson.error.message) errReason = errJson.error.message; 
+                } catch(e){}
+                payStatusValues[i][0] = "❌決済エラー: " + errReason;
+                errorCount++;
+            }
+            Utilities.sleep(250);
+        } else if (totalAmount > 0) {
+            payStatusValues[i][0] = "⚠️顧客ID未設定";
+            skippedCount++;
+        } else {
+            payStatusValues[i][0] = "-";
+        }
+    }
+
+    payStatusRange.setValues(payStatusValues);
+    SpreadsheetApp.flush();
+
+    ui.alert('決済処理完了', 
+        '成功: ' + successCount + '件\nエラー: ' + errorCount + '件\nスキップ: ' + skippedCount + '件\n\n詳細は「当月決済ステータス」列をご確認ください。', 
+        ui.ButtonSet.OK);
+}

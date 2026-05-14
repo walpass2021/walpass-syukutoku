@@ -1,0 +1,4 @@
+- [x] `Code.js` の `checkAllRichMenuStatus` にスキップロジックを追加
+- [x] `Code.js` の `applyRichMenusToAllUsers` にスキップロジックを追加
+- [x] 変更内容のセルフチェック（ロジック検証）
+- [x] Walkthroughの作成

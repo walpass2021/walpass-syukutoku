@@ -1,0 +1,5 @@
+- [x] `getRichMenuConfigsMap` 関数の新規作成
+- [x] `checkRichMenuStatusForRawData` の引数変更（キャッシュ対応）の反映
+- [x] `checkAllRichMenuStatus` のリファクタリング（一括読み書き & キャッシュ利用）
+- [x] `applyRichMenusToAllUsers` のリファクタリング（一括読み書き & キャッシュ利用）
+- [x] 変更内容のセルフチェックと Walkthrough 作成

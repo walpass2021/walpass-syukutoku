@@ -1,0 +1,16 @@
+# --- セキュリティ（隠し場所） ---
+.env
+*.key
+*.pem
+secrets.json
+
+# --- 個人情報やデータ（中身は見せなくてOK） ---
+*.csv
+*.xlsx
+/personal_data/
+/backup/
+
+# --- 設定ファイル ---
+node_modules/
+.vscode/
+.git/
