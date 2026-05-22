@@ -342,8 +342,21 @@ function getInitialData(lineId, urlTeamCode) {
                 }
             }
 
+            // チーム記号の列を動的検索 (憲法「7.1 スプレッドシート列検索の原則」準拠)
+            var colTeam = findColIndex(menuHeaders, 'チーム記号');
+            if (colTeam === -1) {
+                for (var hi = 0; hi < menuHeaders.length; hi++) {
+                    var hStr = String(menuHeaders[hi] || "").toLowerCase().replace(/\s/g, "");
+                    if (hStr.indexOf("チーム記号") !== -1 || hStr.indexOf("チーム") !== -1 || hStr.indexOf("team") !== -1) {
+                        colTeam = hi;
+                        break;
+                    }
+                }
+            }
+            if (colTeam === -1) colTeam = 0; // フォールバック
+
             for (var mi = 0; mi < menuData.length; mi++) {
-                var tc = String(menuData[mi][0] || "").trim(); // A列: チーム記号
+                var tc = String(menuData[mi][colTeam] || "").trim(); // 動的に取得した列からチーム記号を取得
                 if (tc) {
                     var isStripe = false;
                     if (colStripe !== -1) {
@@ -368,7 +381,8 @@ function getInitialData(lineId, urlTeamCode) {
         boundUserName: boundUserName,
         availableTeams: availableTeams,
         urlTeamCode: urlTeamCode, // 追加：フロント側でのパスコードスキップ判定用
-        teamSettings: getUserTeamSettings(lineId, urlTeamCode) // ★ Stripeバナー制御等のリアルタイム解決に利用
+        teamSettings: getUserTeamSettings(lineId, urlTeamCode), // ★ Stripeバナー制御等のリアルタイム解決に利用
+        isStripeTestMode: getStripeApiKey().indexOf('sk_test_') === 0 // ★追加：テストモード判定用
     };
 }
 
@@ -1814,6 +1828,10 @@ function getStripeApiKey() {
     var key = PropertiesService.getScriptProperties().getProperty('STRIPE_API_KEY');
     if (!key) {
         console.error("Critical: STRIPE_API_KEY is not set in Script Properties.");
+    } else if (key.indexOf('sk_test_') === 0) {
+        console.log("[Stripe] Running in TEST MODE (sk_test_...)");
+    } else if (key.indexOf('sk_live_') === 0) {
+        console.log("[Stripe] Running in PRODUCTION MODE (sk_live_...)");
     }
     return key || "";
 }
@@ -2189,7 +2207,9 @@ function executeStripeBatchPayments() {
                 if (billPanMibarai > 0) breakdownStr += "/パン未払:" + billPanMibarai;
                 if (billBentoMibarai > 0) breakdownStr += "/弁当未払:" + billBentoMibarai;
 
-                payStatusValues[i][0] = "✅決済完了 (" + totalAmount + "円) [" + breakdownStr + "]";
+                var isTest = apiKey.indexOf('sk_test_') === 0;
+                var successLabel = isTest ? "✅テスト決済完了" : "✅決済完了";
+                payStatusValues[i][0] = successLabel + " (" + totalAmount + "円) [" + breakdownStr + "]";
                 
                 if (colCardStatus !== -1 && cardStatus !== "✅ 登録済み") {
                     sheet.getRange(i + 2, colCardStatus + 1).setValue("✅ 登録済み");
