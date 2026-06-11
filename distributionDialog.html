@@ -170,13 +170,13 @@
 </head>
 <body>
   <div class="container">
-    <h3>パン配布リストPDF作成</h3>
+    <h3>パン配布リスト作成</h3>
     <form id="pdfForm">
       
       <div class="form-group">
         <label for="targetMonth">対象月</label>
         <input type="month" id="targetMonth" required>
-        <div class="hint">指定した月のすべての週（木曜〜日曜）の配布リストを一括作成し、1つのPDFにまとめます。</div>
+        <div class="hint">指定した月の配布リストを一括作成します。PDFまたはスプレッドシート形式で出力されます。</div>
       </div>
 
       <div class="form-group">
@@ -187,12 +187,12 @@
             <option value="<?= teams[i].code ?>"><?= teams[i].code ?><?= teams[i].name ? ' (' + teams[i].name + ')' : '' ?></option>
           <? } ?>
         </select>
-        <div class="hint">※各チームの設定（配布リスト形式）に基づいて自動で集計・マージされます。</div>
+        <div class="hint">※各チームの設定（配布リスト形式・出力ファイル形式）に基づいて自動で集計・作成されます。</div>
       </div>
 
       <button type="submit" id="submitBtn" class="btn">
         <span id="btnSpinner" class="spinner"></span>
-        <span id="btnText">PDFを一括作成する</span>
+        <span id="btnText">リストを一括作成する</span>
       </button>
     </form>
 
@@ -220,7 +220,7 @@
       // UIをローディング状態へ
       submitBtn.disabled = true;
       btnSpinner.style.display = 'inline-block';
-      btnText.innerText = 'PDFを作成中...';
+      btnText.innerText = 'リストを作成中...';
       messageArea.style.display = 'none';
       messageArea.className = '';
       messageArea.innerHTML = '';
@@ -235,14 +235,15 @@
         .withSuccessHandler(function(result) {
           submitBtn.disabled = false;
           btnSpinner.style.display = 'none';
-          btnText.innerText = 'PDFを一括作成する';
+          btnText.innerText = 'リストを一括作成する';
 
           if (result.success) {
             messageArea.className = 'success-msg';
             messageArea.style.display = 'block';
             if (result.pdfUrl) {
+              var label = result.isSpreadsheet ? 'スプレッドシートを表示する' : 'PDFを表示・印刷する';
               messageArea.innerHTML = '<strong>作成が完了しました！</strong><br>' + 
-                                      '<a href="' + result.pdfUrl + '" target="_blank" class="pdf-link-btn">PDFを表示・印刷する</a>';
+                                      '<a href="' + result.pdfUrl + '" target="_blank" class="pdf-link-btn">' + label + '</a>';
             } else if (result.htmlLinks) {
               messageArea.innerHTML = '<strong>作成が完了しました！</strong><br>' + result.htmlLinks;
             }
@@ -255,7 +256,7 @@
         .withFailureHandler(function(err) {
           submitBtn.disabled = false;
           btnSpinner.style.display = 'none';
-          btnText.innerText = 'PDFを一括作成する';
+          btnText.innerText = 'リストを一括作成する';
 
           messageArea.className = 'error-msg';
           messageArea.style.display = 'block';
