@@ -2842,8 +2842,11 @@ function generateDistributionListPdf(params) {
           var tFormat = colMF !== -1 ? String(menuData[j][colMF]).trim().toUpperCase() : "A";
           if (!tFormat) tFormat = "A";
           var tFolder = colMFolder !== -1 ? String(menuData[j][colMFolder]).trim() : "";
-          var tOutFormat = colMOutFormat !== -1 ? String(menuData[j][colMOutFormat]).trim().toUpperCase() : "PDF";
-          if (!tOutFormat) tOutFormat = "PDF";
+          var tOutRaw = colMOutFormat !== -1 ? String(menuData[j][colMOutFormat]).trim() : "PDF";
+          var tOutFormat = "PDF";
+          if (tOutRaw.toUpperCase().indexOf("SPREAD") !== -1 || tOutRaw.indexOf("スプレッド") !== -1) {
+            tOutFormat = "SPREADSHEET";
+          }
           
           if (tCode) {
             teamFormatMap[tCode] = { format: tFormat, folderId: tFolder, outFormat: tOutFormat };
