@@ -59,7 +59,7 @@
       color: var(--text);
     }
 
-    input[type="date"], select {
+    input[type="month"], select {
       width: 100%;
       padding: 10px 12px;
       border: 1px solid var(--border);
@@ -71,16 +71,10 @@
       transition: border-color 0.2s, box-shadow 0.2s;
     }
 
-    input[type="date"]:focus, select:focus {
+    input[type="month"]:focus, select:focus {
       outline: none;
       border-color: var(--primary);
       box-shadow: 0 0 0 3px rgba(43, 75, 111, 0.15);
-    }
-
-    .date-range-group {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
     }
 
     .btn {
@@ -134,6 +128,8 @@
       padding: 12px;
       border-radius: 6px;
       display: none;
+      max-height: 180px;
+      overflow-y: auto;
     }
 
     .error-msg {
@@ -178,23 +174,9 @@
     <form id="pdfForm">
       
       <div class="form-group">
-        <label for="distributionDate">配布日（PDFに表示する日付）</label>
-        <input type="date" id="distributionDate" required>
-        <div class="hint">リストの日付列に表示される基準日です。</div>
-      </div>
-
-      <div class="form-group">
-        <label>集計対象の注文期間</label>
-        <div class="date-range-group">
-          <div>
-            <input type="date" id="startDate" required>
-            <div class="hint">開始日</div>
-          </div>
-          <div>
-            <input type="date" id="endDate" required>
-            <div class="hint">終了日</div>
-          </div>
-        </div>
+        <label for="targetMonth">対象月</label>
+        <input type="month" id="targetMonth" required>
+        <div class="hint">指定した月のすべての週（木曜〜日曜）の配布リストを一括作成し、1つのPDFにまとめます。</div>
       </div>
 
       <div class="form-group">
@@ -205,12 +187,12 @@
             <option value="<?= teams[i].code ?>"><?= teams[i].code ?><?= teams[i].name ? ' (' + teams[i].name + ')' : '' ?></option>
           <? } ?>
         </select>
-        <div class="hint">※各チームの「配布リスト形式」に基づいて出力されます。</div>
+        <div class="hint">※各チームの設定（配布リスト形式）に基づいて自動で集計・マージされます。</div>
       </div>
 
       <button type="submit" id="submitBtn" class="btn">
         <span id="btnSpinner" class="spinner"></span>
-        <span id="btnText">PDFを作成する</span>
+        <span id="btnText">PDFを一括作成する</span>
       </button>
     </form>
 
@@ -218,40 +200,13 @@
   </div>
 
   <script>
-    // 初期値のセット（今日の日付）
+    // 初期値のセット（今月）
     window.onload = function() {
       var today = new Date();
       var y = today.getFullYear();
       var m = ('0' + (today.getMonth() + 1)).slice(-2);
-      var d = ('0' + today.getDate()).slice(-2);
-      var todayStr = y + '-' + m + '-' + d;
-
-      document.getElementById('distributionDate').value = todayStr;
-      document.getElementById('startDate').value = todayStr;
-
-      // 終了日は今日から3日後
-      var end = new Date();
-      end.setDate(today.getDate() + 3);
-      var ey = end.getFullYear();
-      var em = ('0' + (end.getMonth() + 1)).slice(-2);
-      var ed = ('0' + end.getDate()).slice(-2);
-      document.getElementById('endDate').value = ey + '-' + em + '-' + ed;
+      document.getElementById('targetMonth').value = y + '-' + m;
     };
-
-    // 配布日を変更した時に、自動で集計期間を同期
-    document.getElementById('distributionDate').addEventListener('change', function() {
-      var distVal = this.value;
-      if (distVal) {
-        document.getElementById('startDate').value = distVal;
-        
-        var distDate = new Date(distVal);
-        distDate.setDate(distDate.getDate() + 3);
-        var y = distDate.getFullYear();
-        var m = ('0' + (distDate.getMonth() + 1)).slice(-2);
-        var d = ('0' + distDate.getDate()).slice(-2);
-        document.getElementById('endDate').value = y + '-' + m + '-' + d;
-      }
-    });
 
     // フォーム送信処理
     document.getElementById('pdfForm').addEventListener('submit', function(e) {
@@ -271,9 +226,7 @@
       messageArea.innerHTML = '';
 
       var params = {
-        distributionDate: document.getElementById('distributionDate').value,
-        startDate: document.getElementById('startDate').value,
-        endDate: document.getElementById('endDate').value,
+        targetMonth: document.getElementById('targetMonth').value, // YYYY-MM
         teamCode: document.getElementById('teamSelect').value
       };
 
@@ -282,13 +235,17 @@
         .withSuccessHandler(function(result) {
           submitBtn.disabled = false;
           btnSpinner.style.display = 'none';
-          btnText.innerText = 'PDFを作成する';
+          btnText.innerText = 'PDFを一括作成する';
 
           if (result.success) {
             messageArea.className = 'success-msg';
             messageArea.style.display = 'block';
-            messageArea.innerHTML = '<strong>作成が完了しました！</strong><br>' + 
-                                    '<a href="' + result.pdfUrl + '" target="_blank" class="pdf-link-btn">PDFを表示・印刷する</a>';
+            if (result.pdfUrl) {
+              messageArea.innerHTML = '<strong>作成が完了しました！</strong><br>' + 
+                                      '<a href="' + result.pdfUrl + '" target="_blank" class="pdf-link-btn">PDFを表示・印刷する</a>';
+            } else if (result.htmlLinks) {
+              messageArea.innerHTML = '<strong>作成が完了しました！</strong><br>' + result.htmlLinks;
+            }
           } else {
             messageArea.className = 'error-msg';
             messageArea.style.display = 'block';
@@ -298,7 +255,7 @@
         .withFailureHandler(function(err) {
           submitBtn.disabled = false;
           btnSpinner.style.display = 'none';
-          btnText.innerText = 'PDFを作成する';
+          btnText.innerText = 'PDFを一括作成する';
 
           messageArea.className = 'error-msg';
           messageArea.style.display = 'block';
