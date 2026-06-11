@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --primary: #c2410c; /* 発注リストは配布リストと区別するため、少し暖色（オレンジ系）に設定 */
+      --primary-hover: #9a3412;
+      --bg: #fdf8f6;
+      --card-bg: #ffffff;
+      --text: #1e293b;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --error: #ef4444;
+      --success: #16a34a;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 100%;
+      background: var(--card-bg);
+      border-radius: 12px;
+      box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+      padding: 24px;
+    }
+
+    h3 {
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--primary);
+      margin-bottom: 20px;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 10px;
+    }
+
+    .form-group {
+      margin-bottom: 18px;
+    }
+
+    label {
+      display: block;
+      font-weight: 500;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+
+    input[type="month"], select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 14px;
+      color: var(--text);
+      background-color: #fff;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    input[type="month"]:focus, select:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(194, 65, 12, 0.15);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 12px;
+      background-color: var(--primary);
+      color: white;
+      border: none;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 15px;
+      cursor: pointer;
+      transition: background-color 0.2s, transform 0.1s;
+    }
+
+    .btn:hover {
+      background-color: var(--primary-hover);
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn:disabled {
+      background-color: var(--text-muted);
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+
+    /* ローディングスピナー */
+    .spinner {
+      display: none;
+      width: 20px;
+      height: 20px;
+      border: 3px solid rgba(255, 255, 255, 0.3);
+      border-radius: 50%;
+      border-top-color: white;
+      animation: spin 1s ease-in-out infinite;
+      margin-right: 8px;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    #messageArea {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 6px;
+      display: none;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+
+    .error-msg {
+      background-color: #fee2e2;
+      color: var(--error);
+      border: 1px solid #fca5a5;
+    }
+
+    .success-msg {
+      background-color: #dcfce7;
+      color: var(--success);
+      border: 1px solid #86efac;
+      text-align: center;
+    }
+
+    .link-btn {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 10px 20px;
+      background-color: var(--success);
+      color: white;
+      text-decoration: none;
+      font-weight: 600;
+      border-radius: 6px;
+      transition: opacity 0.2s;
+    }
+
+    .link-btn:hover {
+      opacity: 0.9;
+    }
+
+    .hint {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h3>パン発注リスト作成</h3>
+    <form id="orderForm">
+      
+      <div class="form-group">
+        <label for="targetMonth">対象月</label>
+        <input type="month" id="targetMonth" required>
+        <div class="hint">指定した月のパン発注リスト（クロス集計表）をスプレッドシート形式で作成します。</div>
+      </div>
+
+      <div class="form-group">
+        <label for="teamSelect">対象チーム</label>
+        <select id="teamSelect" required>
+          <option value="">-- 選択してください --</option>
+          <? for (var i = 0; i < teams.length; i++) { ?>
+            <option value="<?= teams[i].code ?>"><?= teams[i].code ?><?= teams[i].name ? ' (' + teams[i].name + ')' : '' ?></option>
+          <? } ?>
+        </select>
+        <div class="hint">※チーム設定の「発注リスト曜日グループ」に基づいて曜日ペアが集計されます。</div>
+      </div>
+
+      <button type="submit" id="submitBtn" class="btn">
+        <span id="btnSpinner" class="spinner"></span>
+        <span id="btnText">発注リストを作成する</span>
+      </button>
+    </form>
+
+    <div id="messageArea"></div>
+  </div>
+
+  <script>
+    // 初期値のセット（今月）
+    window.onload = function() {
+      var today = new Date();
+      var y = today.getFullYear();
+      var m = ('0' + (today.getMonth() + 1)).slice(-2);
+      document.getElementById('targetMonth').value = y + '-' + m;
+    };
+
+    // フォーム送信処理
+    document.getElementById('orderForm').addEventListener('submit', function(e) {
+      e.preventDefault();
+
+      var submitBtn = document.getElementById('submitBtn');
+      var btnSpinner = document.getElementById('btnSpinner');
+      var btnText = document.getElementById('btnText');
+      var messageArea = document.getElementById('messageArea');
+
+      // UIをローディング状態へ
+      submitBtn.disabled = true;
+      btnSpinner.style.display = 'inline-block';
+      btnText.innerText = '作成中...';
+      messageArea.style.display = 'none';
+      messageArea.className = '';
+      messageArea.innerHTML = '';
+
+      var params = {
+        targetMonth: document.getElementById('targetMonth').value, // YYYY-MM
+        teamCode: document.getElementById('teamSelect').value
+      };
+
+      // GASの関数を呼び出し
+      google.script.run
+        .withSuccessHandler(function(result) {
+          submitBtn.disabled = false;
+          btnSpinner.style.display = 'none';
+          btnText.innerText = '発注リストを作成する';
+
+          if (result.success) {
+            messageArea.className = 'success-msg';
+            messageArea.style.display = 'block';
+            if (result.sheetUrl) {
+              messageArea.innerHTML = '<strong>作成が完了しました！</strong><br>' + 
+                                      '<a href="' + result.sheetUrl + '" target="_blank" class="link-btn">スプレッドシートを表示する</a>';
+            } else {
+              messageArea.innerHTML = '<strong>作成が完了しました！</strong>';
+            }
+          } else {
+            messageArea.className = 'error-msg';
+            messageArea.style.display = 'block';
+            messageArea.innerText = 'エラー: ' + result.message;
+          }
+        })
+        .withFailureHandler(function(err) {
+          submitBtn.disabled = false;
+          btnSpinner.style.display = 'none';
+          btnText.innerText = '発注リストを作成する';
+
+          messageArea.className = 'error-msg';
+          messageArea.style.display = 'block';
+          messageArea.innerText = '通信エラーが発生しました: ' + err.message;
+        })
+        .generateOrderAggregationSheet(params);
+    });
+  </script>
+</body>
+</html>

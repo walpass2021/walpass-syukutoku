@@ -1169,7 +1169,7 @@ function ensureSheetsExist(ss) {
         { name: 'Products', headers: ['ProductID', 'Name', 'Price', 'Category'] },
         { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE_ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', '請求書PDFリンク', 'リッチメニュー状況'] },
         { name: 'DeliveryRules', headers: ['DeliveryType', 'Dates', 'MustOrderAllDays'] },
-        { name: 'メニュー設定', headers: ['チーム記号', 'メニューID', 'チームロゴ画像URL', 'テーマカラー', 'リッチメニュードライブ画像ID', 'パスコード', 'ボタン1', 'ボタン2', 'ボタン3', 'ボタン4', 'ボタン5', 'ボタン6', '請求書テンプレートID', '内訳表示形式', 'カレンダーID', 'サブタイトル色', '当月項目1ラベル', '当月項目2ラベル', '請求書保存先フォルダID', 'カード決済導入', '利用規約URL', '最低注文個数', '割引対象個数', '割引後単価', 'サイクル機能非表示', '平均単価_基準数量', '平均単価_達成単価', '平均単価_通常単価', '配布リスト形式', '出力ファイル形式'] },
+        { name: 'メニュー設定', headers: ['チーム記号', 'メニューID', 'チームロゴ画像URL', 'テーマカラー', 'リッチメニュードライブ画像ID', 'パスコード', 'ボタン1', 'ボタン2', 'ボタン3', 'ボタン4', 'ボタン5', 'ボタン6', '請求書テンプレートID', '内訳表示形式', 'カレンダーID', 'サブタイトル色', '当月項目1ラベル', '当月項目2ラベル', '請求書保存先フォルダID', 'カード決済導入', '利用規約URL', '最低注文個数', '割引対象個数', '割引後単価', 'サイクル機能非表示', '平均単価_基準数量', '平均単価_達成単価', '平均単価_通常単価', '配布リスト形式', '出力ファイル形式', '発注リスト曜日グループ'] },
         { name: 'LINE受信箱', headers: ['受信日時', '送信されたお名前', 'LINEユーザーID'] },
         { name: 'メッセージテンプレート', headers: ['チーム記号', '案内メッセージ'] }
     ];
@@ -1214,6 +1214,7 @@ function onOpen() {
         .addItem('最新のリッチメニューを全員に反映', 'applyRichMenusToAllUsers')
         .addSeparator()
         .addItem('【7】パン配布リストPDFを作成', 'showDistributionDialog')
+        .addItem('【8】パン発注リスト作成', 'showOrderAggregationDialog')
         .addToUi();
 }
 
@@ -3337,4 +3338,402 @@ function applyMergeRanges(sheet, writeData) {
   cRanges.forEach(function(r) {
     sheet.getRange(r.row, 3, r.numRows, 1).merge().setVerticalAlignment("middle").setHorizontalAlignment("center");
   });
+}
+
+/**
+ * パン発注リスト作成ダイアログの表示
+ */
+function showOrderAggregationDialog() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var teams = [];
+  var menuSheet = ss.getSheetByName('メニュー設定');
+  if (menuSheet) {
+    var lastRow = menuSheet.getLastRow();
+    if (lastRow >= 2) {
+      var maxCol = menuSheet.getLastColumn();
+      var headers = menuSheet.getRange(1, 1, 1, maxCol).getValues()[0];
+      var teamColIndex = findColIndex(headers, 'チーム記号');
+      var teamNameColIndex = findColIndex(headers, 'チーム名');
+      if (teamColIndex !== -1) {
+        var data = menuSheet.getRange(2, 1, lastRow - 1, maxCol).getValues();
+        for (var i = 0; i < data.length; i++) {
+          var code = String(data[i][teamColIndex]).trim();
+          var name = (teamNameColIndex !== -1) ? String(data[i][teamNameColIndex]).trim() : "";
+          if (code) {
+            teams.push({ code: code, name: name });
+          }
+        }
+      }
+    }
+  }
+  
+  var template = HtmlService.createTemplateFromFile('orderDialog');
+  template.teams = teams;
+  
+  var html = template.evaluate()
+      .setTitle('パン発注リスト作成')
+      .setWidth(450)
+      .setHeight(360);
+  
+  SpreadsheetApp.getUi().showModalDialog(html, 'パン発注リスト作成');
+}
+
+/**
+ * パン発注リスト（スプレッドシート）を自動生成するコア関数
+ * @param {Object} params - { targetMonth, teamCode }
+ */
+function generateOrderAggregationSheet(params) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var tempSheet = null;
+  
+  try {
+    var ordersSheet = ss.getSheetByName('Orders');
+    var usersSheet = ss.getSheetByName('Users');
+    var menuSheet = ss.getSheetByName('メニュー設定');
+    
+    if (!ordersSheet || !usersSheet) {
+      return { success: false, message: "OrdersシートまたはUsersシートが見つかりません。" };
+    }
+    
+    // パラメータ取得とパース（YYYY-MM）
+    var targetMonthStr = String(params.targetMonth || "").trim(); // 例: "2026-06"
+    if (!targetMonthStr || targetMonthStr.indexOf("-") === -1) {
+      return { success: false, message: "対象月が正しく指定されていません。" };
+    }
+    var parts = targetMonthStr.split("-");
+    var year = parseInt(parts[0]);
+    var month = parseInt(parts[1]);
+    
+    var targetTeam = String(params.teamCode || "").trim();
+    if (!targetTeam) {
+      return { success: false, message: "対象チームが指定されていません。" };
+    }
+    
+    // 1. チームの設定から「発注リスト曜日グループ」と「保存先フォルダID」を取得
+    var groupSetting = "";
+    var folderId = "";
+    if (menuSheet) {
+      var mLastRow = menuSheet.getLastRow();
+      if (mLastRow >= 2) {
+        var mHeaders = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
+        var colMT = findColIndex(mHeaders, 'チーム記号');
+        var colMGroup = findColIndex(mHeaders, '発注リスト曜日グループ');
+        var colMFolder = findColIndex(mHeaders, '請求書保存先フォルダID');
+        
+        var menuData = menuSheet.getRange(2, 1, mLastRow - 1, mHeaders.length).getValues();
+        for (var j = 0; j < menuData.length; j++) {
+          var tCode = String(menuData[j][colMT]).trim();
+          if (tCode === targetTeam) {
+            groupSetting = colMGroup !== -1 ? String(menuData[j][colMGroup]).trim() : "";
+            folderId = colMFolder !== -1 ? String(menuData[j][colMFolder]).trim() : "";
+            break;
+          }
+        }
+      }
+    }
+    
+    if (!groupSetting) {
+      return { success: false, message: "対象チームの設定に「発注リスト曜日グループ」が登録されていないか、空欄です。" };
+    }
+    
+    // 曜日グループのパース (例: "火水,木金" -> [[2, 3], [4, 5]])
+    var WEEKDAY_MAP = { '日': 0, '月': 1, '火': 2, '水': 3, '木': 4, '金': 5, '土': 6 };
+    var rawGroups = groupSetting.split(",");
+    var parsedGroups = [];
+    for (var g = 0; g < rawGroups.length; g++) {
+      var rawGroup = rawGroups[g].trim();
+      if (!rawGroup) continue;
+      var groupDays = [];
+      for (var c = 0; c < rawGroup.length; c++) {
+        var char = rawGroup.charAt(c);
+        if (WEEKDAY_MAP[char] !== undefined) {
+          groupDays.push(WEEKDAY_MAP[char]);
+        }
+      }
+      if (groupDays.length > 0) {
+        parsedGroups.push(groupDays);
+      }
+    }
+    
+    if (parsedGroups.length === 0) {
+      return { success: false, message: "「発注リスト曜日グループ」を正しくパースできませんでした。入力例: 火水,木金" };
+    }
+    
+    // 2. 指定月内の該当曜日を週ごとに算出
+    function getMondayOfDate(d) {
+      var day = d.getDay();
+      var diff = d.getDate() - (day === 0 ? 6 : day - 1);
+      var mon = new Date(d.getFullYear(), d.getMonth(), diff);
+      var y = mon.getFullYear();
+      var m = ("0" + (mon.getMonth() + 1)).slice(-2);
+      var dd = ("0" + mon.getDate()).slice(-2);
+      return y + "-" + m + "-" + dd;
+    }
+    
+    var weeks = {};
+    var tempDate = new Date(year, month - 1, 1);
+    var daysInMonth = [];
+    while (tempDate.getMonth() === month - 1) {
+      daysInMonth.push(new Date(tempDate));
+      tempDate.setDate(tempDate.getDate() + 1);
+    }
+    
+    daysInMonth.forEach(function(d) {
+      var day = d.getDay();
+      for (var gIdx = 0; gIdx < parsedGroups.length; gIdx++) {
+        var groupDays = parsedGroups[gIdx];
+        if (groupDays.indexOf(day) !== -1) {
+          var mondayStr = getMondayOfDate(d);
+          if (!weeks[mondayStr]) {
+            var emptyGroups = [];
+            for (var i = 0; i < parsedGroups.length; i++) {
+              emptyGroups.push([]);
+            }
+            weeks[mondayStr] = { mondayStr: mondayStr, groups: emptyGroups };
+          }
+          weeks[mondayStr].groups[gIdx].push(d);
+          break;
+        }
+      }
+    });
+    
+    var sortedWeeks = Object.keys(weeks).sort().map(function(key) {
+      return weeks[key];
+    });
+    
+    // 列構成の定義
+    var columns = [];
+    sortedWeeks.forEach(function(week) {
+      week.groups.forEach(function(groupDates, gIdx) {
+        if (groupDates.length === 0) return;
+        
+        groupDates.sort(function(a, b) { return a.getTime() - b.getTime(); });
+        
+        var startCol = columns.length + 2; // A列(1)の後ろから始まるため + 2
+        groupDates.forEach(function(d) {
+          var label = d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
+          columns.push({ type: "date", dateStr: label, label: label });
+        });
+        var endCol = columns.length + 1;
+        
+        columns.push({ type: "sum", label: "合計", startColIdx: startCol, endColIdx: endCol });
+      });
+    });
+    
+    if (columns.length === 0) {
+      return { success: false, message: "指定された曜日ペアに該当する日付が今月内に見つかりません。" };
+    }
+    
+    // 3. 対象チームのユーザーリストの抽出
+    var uLastRow = usersSheet.getLastRow();
+    if (uLastRow < 2) {
+      return { success: false, message: "Usersシートにデータがありません。" };
+    }
+    var uHeaders = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+    var colUserId = findColIndex(uHeaders, 'UserID');
+    var colName = findColIndex(uHeaders, 'Name');
+    var colTeamCode = findColIndex(uHeaders, 'チーム記号');
+    
+    var usersData = usersSheet.getRange(2, 1, uLastRow - 1, uHeaders.length).getValues();
+    var targetUserIds = {};
+    for (var i = 0; i < usersData.length; i++) {
+      var uTeam = colTeamCode !== -1 ? String(usersData[i][colTeamCode]).trim() : "";
+      if (uTeam === targetTeam) {
+        var uid = String(usersData[i][colUserId]).trim();
+        var uname = String(usersData[i][colName]).trim();
+        if (uid) targetUserIds[uid] = true;
+        if (uname) targetUserIds[uname] = true;
+      }
+    }
+    
+    // 4. 注文データの抽出と集計
+    var oLastRow = ordersSheet.getLastRow();
+    if (oLastRow < 2) {
+      return { success: false, message: "Ordersシートに注文データがありません。" };
+    }
+    var oHeaders = ordersSheet.getRange(1, 1, 1, ordersSheet.getLastColumn()).getValues()[0];
+    var colOUserId = findColIndex(oHeaders, 'UserID');
+    var colOUserName = findColIndex(oHeaders, 'UserName');
+    var colOOrderDate = findColIndex(oHeaders, 'OrderDate');
+    var colOProductName = findColIndex(oHeaders, 'ProductName');
+    var colOQuantity = findColIndex(oHeaders, 'Quantity');
+    
+    var ordersData = ordersSheet.getRange(2, 1, oLastRow - 1, oHeaders.length).getValues();
+    var productSet = {};
+    var orderMap = {};
+    
+    for (var k = 0; k < ordersData.length; k++) {
+      var oUid = String(ordersData[k][colOUserId]).trim();
+      var oUname = String(ordersData[k][colOUserName]).trim();
+      if (!targetUserIds[oUid] && !targetUserIds[oUname]) continue;
+      
+      var oDateStr = normalizeDateStringForGAS(ordersData[k][colOOrderDate]);
+      var dateParts = oDateStr.split("/");
+      if (dateParts.length < 3) continue;
+      var oYear = parseInt(dateParts[0]);
+      var oMonth = parseInt(dateParts[1]);
+      if (oYear !== year || oMonth !== month) continue;
+      
+      var pName = String(ordersData[k][colOProductName]).trim();
+      var qty = parseInt(ordersData[k][colOQuantity]);
+      if (isNaN(qty) || qty <= 0) continue;
+      
+      productSet[pName] = true;
+      if (!orderMap[pName]) {
+        orderMap[pName] = {};
+      }
+      var cleanDateStr = oYear + "/" + oMonth + "/" + parseInt(dateParts[2]);
+      if (!orderMap[pName][cleanDateStr]) {
+        orderMap[pName][cleanDateStr] = 0;
+      }
+      orderMap[pName][cleanDateStr] += qty;
+    }
+    
+    var productList = Object.keys(productSet).sort();
+    if (productList.length === 0) {
+      return { success: false, message: "対象チームの注文データが今月内に見つかりません。" };
+    }
+    
+    // 5. データ配列の作成
+    var rowCount = productList.length + 2;
+    var colCount = columns.length + 1;
+    var values = [];
+    
+    var headerRow = ["ProductName"];
+    columns.forEach(function(col) {
+      headerRow.push(col.label);
+    });
+    values.push(headerRow);
+    
+    productList.forEach(function(pName, pIdx) {
+      var rowIdx = pIdx + 2;
+      var row = [pName];
+      columns.forEach(function(col) {
+        if (col.type === "date") {
+          var qty = orderMap[pName][col.dateStr] || "";
+          row.push(qty);
+        } else if (col.type === "sum") {
+          var formula = "=SUM(" + getColLetter(col.startColIdx) + rowIdx + ":" + getColLetter(col.endColIdx) + rowIdx + ")";
+          row.push(formula);
+        }
+      });
+      values.push(row);
+    });
+    
+    var totalRow = ["総計"];
+    columns.forEach(function(col, cIdx) {
+      var colLetter = getColLetter(cIdx + 2);
+      var formula = "=SUM(" + colLetter + "2:" + colLetter + (productList.length + 1) + ")";
+      totalRow.push(formula);
+    });
+    values.push(totalRow);
+    
+    // 6. 一時シートへの書き込みと装飾
+    tempSheet = ss.insertSheet("temp_order_sheet");
+    var range = tempSheet.getRange(1, 1, rowCount, colCount);
+    range.setValues(values);
+    
+    // 全体装飾
+    var allRange = tempSheet.getRange(1, 1, rowCount, colCount);
+    allRange.setFontFamily("Inter");
+    allRange.setFontSize(10);
+    allRange.setBorder(true, true, true, true, true, true, "#e2e8f0", SpreadsheetApp.BorderStyle.SOLID);
+    
+    // ヘッダー行装飾
+    var headerRange = tempSheet.getRange(1, 1, 1, colCount);
+    headerRange.setFontWeight("bold");
+    headerRange.setBackgroundColor("#f1f5f9");
+    headerRange.setHorizontalAlignment("center");
+    headerRange.setVerticalAlignment("middle");
+    
+    // データセル
+    var dataRange = tempSheet.getRange(2, 2, rowCount - 1, colCount - 1);
+    dataRange.setHorizontalAlignment("right");
+    
+    var nameRange = tempSheet.getRange(2, 1, rowCount - 1, 1);
+    nameRange.setHorizontalAlignment("left");
+    nameRange.setFontWeight("bold");
+    
+    // 合計列装飾
+    columns.forEach(function(col, cIdx) {
+      if (col.type === "sum") {
+        var colNum = cIdx + 2;
+        var sumColRange = tempSheet.getRange(1, colNum, rowCount, 1);
+        sumColRange.setBackgroundColor("#fce5cd"); // 薄いオレンジ
+        sumColRange.setFontWeight("bold");
+      }
+    });
+    
+    // 総計行装飾
+    var totalRange = tempSheet.getRange(rowCount, 1, 1, colCount);
+    totalRange.setFontWeight("bold");
+    totalRange.setBackgroundColor("#f8fafc");
+    totalRange.setBorder(true, null, true, null, null, null, "#1e293b", SpreadsheetApp.BorderStyle.DOUBLE);
+    
+    // 列幅調整
+    tempSheet.autoResizeColumn(1);
+    var currentWidth = tempSheet.getColumnWidth(1);
+    tempSheet.setColumnWidth(1, Math.max(currentWidth + 20, 150));
+    for (var c = 2; c <= colCount; c++) {
+      tempSheet.setColumnWidth(c, 85);
+    }
+    
+    // 7. 新規スプレッドシートへのコピーと保存先への移動
+    var fileName = "パン発注リスト_" + targetTeam + "_" + targetMonthStr.replace("-", "");
+    var newSS = SpreadsheetApp.create(fileName);
+    var copiedSheet = tempSheet.copyTo(newSS);
+    
+    var sheets = newSS.getSheets();
+    sheets.forEach(function(sh) {
+      if (sh.getName() !== copiedSheet.getName()) {
+        newSS.deleteSheet(sh);
+      }
+    });
+    copiedSheet.setName("発注リスト_" + year + "年" + month + "月");
+    copiedSheet.setGridlinesVisible(true);
+    
+    if (folderId) {
+      try {
+        var file = DriveApp.getFileById(newSS.getId());
+        var folder = DriveApp.getFolderById(folderId);
+        folder.addFile(file);
+        DriveApp.getRootFolder().removeFile(file);
+      } catch (err) {
+        console.error("フォルダ移動エラー: " + err.message);
+      }
+    }
+    
+    try {
+      var file = DriveApp.getFileById(newSS.getId());
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (err) {
+      console.error("共有設定エラー: " + err.message);
+    }
+    
+    return { success: true, sheetUrl: newSS.getUrl() };
+    
+  } catch (error) {
+    return { success: false, message: error.message };
+  } finally {
+    if (tempSheet) {
+      try {
+        ss.deleteSheet(tempSheet);
+      } catch (e) {
+        console.error("一時シート削除エラー: " + e.message);
+      }
+    }
+  }
+}
+
+/**
+ * 列インデックスをアルファベット表記に変換するヘルパー関数
+ */
+function getColLetter(colNum) {
+  var temp, letter = '';
+  while (colNum > 0) {
+    temp = (colNum - 1) % 26;
+    letter = String.fromCharCode(temp + 65) + letter;
+    colNum = (colNum - temp - 1) / 26;
+  }
+  return letter;
 }
