@@ -391,6 +391,7 @@
             border-radius: 12px;
             width: 100%;
             max-width: 400px;
+            max-height: 80vh;
             box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
             overflow: hidden;
             display: flex;
@@ -418,6 +419,7 @@
             white-space: pre-wrap;
             /* 改行を反映 */
             text-align: center;
+            overflow-y: auto;
         }
 
         .custom-modal-footer {
@@ -588,9 +590,10 @@
 
         <!-- サイクル自動設定エリア -->
         <div id="cycleSelectArea" class="cycle-select-area">
-            <label style="color:#1DB446;">STEP 3. サイクルを自動作成（任意）</label>
+            <label style="color:#1DB446;">サイクルを自動作成（任意）</label>
             <div class="cycle-desc">
-                順番に食べたいパンをタップしてください。選択した順番で全ての日程に自動で1個ずつ割り当てます。
+                順番に食べたいパンをタップしてください。選択した順番で全ての日程に自動で1個ずつ割り当てます。<br>
+                ※「追加」を選ぶことで、別のサイクルを複数回重ねて適用することも可能です。
             </div>
             <div id="cycleItemsContainer" class="cycle-items">
                 <!-- JSで商品タグを生成 -->
@@ -606,6 +609,9 @@
 
     <footer style="display: none;">
         <button type="button" class="submit-btn" onclick="submitOrder()">注文を確定する</button>
+        <div id="termsContainer" style="margin-top: 8px; font-size: 0.8rem; color: #666; display: none;">
+            ※注文を確定すると<a id="termsLink" href="#" target="_blank" style="color: var(--primary-color); text-decoration: underline;">利用規約</a>に同意したものとみなされます。
+        </div>
     </footer>
 
     <div id="loading" class="loading-overlay" style="display: flex;">
@@ -1094,6 +1100,7 @@
                 document.querySelector('footer').style.display = 'none';
             } else {
                 document.querySelector('footer').style.display = 'block';
+                updateTermsVisibility();
             }
             
             document.querySelector('.user-select-area').style.display = 'none';
@@ -1154,10 +1161,31 @@
             } else if (!isRestricted) {
                 renderCalendar();
                 renderCycleUI();
+                // サイクル非表示設定があれば、念のため非表示を保証
+                if (teamSettings && teamSettings.hideCycle) {
+                    document.getElementById('cycleSelectArea').style.display = 'none';
+                }
             } else {
                 // 制限中の場合はエリアを完全にクリア
                 document.getElementById('calendarContainer').innerHTML = '';
                 document.getElementById('cycleSelectArea').style.display = 'none';
+            }
+        }
+
+        // ★ チームごとの利用規約（注意書きリンク）表示制御関数
+        function updateTermsVisibility() {
+            var termsContainer = document.getElementById('termsContainer');
+            var termsLink = document.getElementById('termsLink');
+            if (!termsContainer || !termsLink) return;
+
+            var settings = window._cachedTeamSettings;
+            if (settings && settings.termsUrl) {
+                termsLink.href = settings.termsUrl;
+                termsContainer.style.display = 'block';
+                document.body.style.paddingBottom = '105px'; // フッターの高さ確保用
+            } else {
+                termsContainer.style.display = 'none';
+                document.body.style.paddingBottom = '80px'; // デフォルトの余白
             }
         }
 
@@ -1563,6 +1591,8 @@
             } else {
                 document.getElementById('calendarContainer').style.display = 'block';
                 document.getElementById('cycleSelectArea').style.display = 'block';
+                document.querySelector('footer').style.display = 'block';
+                updateTermsVisibility();
                 renderCalendar();
                 renderCycleUI();
             }
@@ -1639,6 +1669,36 @@
             });
         }
 
+        window._currentUserHistory = [];
+        var _historyLoadCounter = 0;
+        function loadUserOrderHistory(userId) {
+            if (!userId) return;
+            var currentCounter = ++_historyLoadCounter;
+            var params = 'api=getOrderHistory&userId=' + encodeURIComponent(userId);
+            if (lineUserId) params += '&lineId=' + encodeURIComponent(lineUserId);
+
+            gasJsonpFetch(params).then(function (res) {
+                if (currentCounter === _historyLoadCounter) {
+                    window._currentUserHistory = res.orders || [];
+                    console.log('Successfully cached user history count:', window._currentUserHistory.length);
+                }
+            }).catch(function (err) {
+                console.error('Failed to load user history:', err);
+            });
+        }
+
+        function normalizeDateString(dateStr) {
+            if (!dateStr) return "";
+            var parts = dateStr.split('/');
+            if (parts.length === 3) {
+                var y = parts[0];
+                var m = parts[1].length === 1 ? '0' + parts[1] : parts[1];
+                var d = parts[2].length === 1 ? '0' + parts[2] : parts[2];
+                return y + '/' + m + '/' + d;
+            }
+            return dateStr;
+        }
+
         function renderCalendar() {
             var container = document.getElementById('calendarContainer');
             container.innerHTML = '';
@@ -1651,6 +1711,9 @@
                 container.innerHTML = '<div style="text-align:center; padding:20px;">注文できない状態です</div>';
                 return;
             }
+
+            // 選択されたユーザーの履歴を非同期で先読み
+            loadUserOrderHistory(selectedOption.value);
 
             var deliveryType = (selectedOption.dataset.deliveryType || "").toString().trim();
             
@@ -1836,6 +1899,13 @@
             var cycleArea = document.getElementById('cycleSelectArea');
             var container = document.getElementById('cycleItemsContainer');
 
+            // チーム設定でサイクル非表示が指定されている場合は、非表示にして早期リターン
+            var settings = window._cachedTeamSettings;
+            if (settings && settings.hideCycle) {
+                cycleArea.style.display = 'none';
+                return;
+            }
+
             // リセット
             cycleSelection = [];
             container.innerHTML = '';
@@ -1909,30 +1979,53 @@
                 return;
             }
 
-            // 全ての日付カードを取得
-            var dayCards = document.querySelectorAll('.day-card');
+            var msg = '<div style="text-align:left; font-size:14px; line-height:1.6; padding:0 5px;">' +
+                      '<strong style="font-size:15px; display:block; text-align:center; margin-bottom:12px;">サイクルの適用方法を選択</strong>' +
+                      '<strong>● 新規</strong><br>' +
+                      '<span style="color:#666; font-size:12px; display:block; margin-bottom:10px; margin-left:12px;">現在入力されている注文数をすべて消して、新しくこのサイクルを適用します。</span>' +
+                      '<strong>● 追加</strong><br>' +
+                      '<span style="color:#666; font-size:12px; display:block; margin-left:12px;">現在の入力は残したまま、このサイクルを追加（各日＋1個）します。</span>' +
+                      '</div>';
 
-            dayCards.forEach(function (card) {
-                var dayIndex = parseInt(card.dataset.dayIndex);
+            showModalAsync(msg, 'cycle_confirm').then(function (choice) {
+                if (choice === 'cancel') {
+                    return;
+                }
 
-                // サイクルの配列から、この日に対応する商品を決定
-                var cycleItem = cycleSelection[dayIndex % cycleSelection.length];
-                var targetProductId = cycleItem.id;
+                // 全ての日付カードを取得
+                var dayCards = document.querySelectorAll('.day-card');
 
-                // カード内の全てのinputを一度0にする
-                var inputs = card.querySelectorAll('.stepper input');
-                inputs.forEach(function (input) {
-                    input.value = "0";
+                dayCards.forEach(function (card) {
+                    var dayIndex = parseInt(card.dataset.dayIndex);
+
+                    // サイクルの配列から、この日に対応する商品を決定
+                    var cycleItem = cycleSelection[dayIndex % cycleSelection.length];
+                    var targetProductId = cycleItem.id;
+
+                    var targetInput = card.querySelector('input[data-product-id="' + targetProductId + '"]');
+
+                    if (choice === 'clear') {
+                        // カード内の全てのinputを一度0にする
+                        var inputs = card.querySelectorAll('.stepper input');
+                        inputs.forEach(function (input) {
+                            input.value = "0";
+                        });
+
+                        // ターゲット商品のinputを1にする
+                        if (targetInput) {
+                            targetInput.value = "1";
+                        }
+                    } else if (choice === 'add') {
+                        // ターゲット商品の現在の数を+1する
+                        if (targetInput) {
+                            var currentVal = parseInt(targetInput.value) || 0;
+                            targetInput.value = (currentVal + 1).toString();
+                        }
+                    }
                 });
 
-                // ターゲット商品のinputを1にする
-                var targetInput = card.querySelector('input[data-product-id="' + targetProductId + '"]');
-                if (targetInput) {
-                    targetInput.value = "1";
-                }
+                showModalAsync('サイクルを適用しました！\n数や種類の微調整があれば手動で行ってください。', 'alert');
             });
-
-            showModalAsync('サイクルを適用しました！\n数や種類の微調整があれば手動で行ってください。', 'alert');
         }
 
         // --- カスタムモーダル関数 (非同期で結果を返す) ---
@@ -1986,6 +2079,68 @@
                         resolve(true);
                     };
                     footerElem.appendChild(okBtn);
+                } else if (type === 'three_button') {
+                    // 上書き・追加・キャンセル
+                    var overwriteBtn = document.createElement('button');
+                    overwriteBtn.className = 'custom-modal-btn';
+                    overwriteBtn.textContent = '上書き(更新)';
+                    overwriteBtn.style.color = '#e63946'; // 警告色
+                    overwriteBtn.onclick = function () {
+                        overlay.style.display = 'none';
+                        resolve('overwrite');
+                    };
+
+                    var appendBtn = document.createElement('button');
+                    appendBtn.className = 'custom-modal-btn';
+                    appendBtn.textContent = '追加購入';
+                    appendBtn.style.color = '#1DB446'; // 安全色
+                    appendBtn.onclick = function () {
+                        overlay.style.display = 'none';
+                        resolve('append');
+                    };
+
+                    var cancelBtn = document.createElement('button');
+                    cancelBtn.className = 'custom-modal-btn cancel';
+                    cancelBtn.textContent = 'キャンセル';
+                    cancelBtn.onclick = function () {
+                        overlay.style.display = 'none';
+                        resolve('cancel');
+                    };
+
+                    footerElem.appendChild(overwriteBtn);
+                    footerElem.appendChild(appendBtn);
+                    footerElem.appendChild(cancelBtn);
+                } else if (type === 'cycle_confirm') {
+                    // サイクル適用時の3択（クリアして適用・重ねて追加・キャンセル）
+                    var clearBtn = document.createElement('button');
+                    clearBtn.className = 'custom-modal-btn';
+                    clearBtn.textContent = '新規';
+                    clearBtn.style.color = '#e63946'; // 警告色
+                    clearBtn.onclick = function () {
+                        overlay.style.display = 'none';
+                        resolve('clear');
+                    };
+
+                    var addBtn = document.createElement('button');
+                    addBtn.className = 'custom-modal-btn';
+                    addBtn.textContent = '追加';
+                    addBtn.style.color = '#1DB446'; // 安全色
+                    addBtn.onclick = function () {
+                        overlay.style.display = 'none';
+                        resolve('add');
+                    };
+
+                    var cancelBtn = document.createElement('button');
+                    cancelBtn.className = 'custom-modal-btn cancel';
+                    cancelBtn.textContent = 'キャンセル';
+                    cancelBtn.onclick = function () {
+                        overlay.style.display = 'none';
+                        resolve('cancel');
+                    };
+
+                    footerElem.appendChild(clearBtn);
+                    footerElem.appendChild(addBtn);
+                    footerElem.appendChild(cancelBtn);
                 } else if (type === 'confirm') {
                     // キャンセルとOK
                     var cancelBtn = document.createElement('button');
@@ -2100,12 +2255,76 @@
                     return;
                 }
 
+                // 最低注文個数制限チェック
+                var minOrderCount = 0;
+                if (window._cachedTeamSettings && window._cachedTeamSettings.minOrderCount) {
+                    minOrderCount = parseInt(window._cachedTeamSettings.minOrderCount) || 0;
+                }
+
+                if (minOrderCount > 0) {
+                    var totalQty = 0;
+                    orders.forEach(function (order) {
+                        totalQty += order.quantity;
+                    });
+
+                    if (totalQty < minOrderCount) {
+                        showModalAsync('今月の注文個数は合計 ' + totalQty + ' 個です。\nこのチームの最低注文個数は ' + minOrderCount + ' 個です。\nあと ' + (minOrderCount - totalQty) + ' 個以上注文してください。', 'alert');
+                        return;
+                    }
+                }
+
+                // 平均数量に基づく単価確認メッセージの生成
+                var applicablePrice = null;
+                var avgDetailsText = '';
+                if (window._cachedTeamSettings && 
+                    window._cachedTeamSettings.avgPriceLimitQty > 0 && 
+                    window._cachedTeamSettings.avgPricePromoPrice > 0) {
+                    
+                    var limitQty = window._cachedTeamSettings.avgPriceLimitQty;
+                    var promoPrice = window._cachedTeamSettings.avgPricePromoPrice;
+                    var normalPrice = window._cachedTeamSettings.avgPriceNormalPrice || 0;
+                    
+                    var allowedDates = getAllowedDates(deliveryType);
+                    var totalDeliveryDays = allowedDates.length;
+                    if (totalDeliveryDays === 0) totalDeliveryDays = 1;
+                    
+                    var totalQty = 0;
+                    orders.forEach(function (order) {
+                        totalQty += order.quantity;
+                    });
+                    
+                    var avgQty = totalQty / totalDeliveryDays;
+                    applicablePrice = (avgQty >= limitQty) ? promoPrice : normalPrice;
+                    
+                    var roundedAvg = Math.round(avgQty * 100) / 100;
+                    avgDetailsText = '（合計' + totalQty + '個 ÷ 配送' + totalDeliveryDays + '日 ＝ 1日平均' + roundedAvg + '個）';
+                }
+
                 // 日毎の個数チェック (1日に2個以上あれば警告)
-                var confirmMsg = orders.length + '件の注文を確定しますか？';
+                var confirmMsg = '';
+                if (applicablePrice !== null) {
+                    confirmMsg = '適用単価は ' + applicablePrice + '円となります。' + avgDetailsText + '\nこの内容で注文を確定しますか？';
+                } else {
+                    confirmMsg = orders.length + '件の注文を確定しますか？';
+                }
+
                 if (multipleOrderDates.length > 0) {
-                    confirmMsg = '【確認】以下の日付で2個以上の注文があります：\n' +
+                    var priceText = '';
+                    if (applicablePrice !== null) {
+                        priceText = '\n\n適用単価は ' + applicablePrice + '円となります。' + avgDetailsText + '\nこの内容で注文を確定しますか？';
+                    } else {
+                        priceText = '\n\nよろしいですか？';
+                    }
+                    
+                    // 「平均2個以上」という条件と混ざって混乱するのを防ぐため、
+                    // 平均単価のチームでは、誤操作チェックの表現を「複数個（2個以上）」にマイルド化します
+                    var warningTitle = (applicablePrice !== null) ? 
+                        '【確認】以下の日付で複数個（2個以上）の注文があります。押し間違いがないかご確認ください：\n' :
+                        '【確認】以下の日付で2個以上の注文があります：\n';
+
+                    confirmMsg = warningTitle +
                         multipleOrderDates.join('\n') +
-                        '\n\nよろしいですか？';
+                        priceText;
                 }
 
                 showModalAsync(confirmMsg, 'confirm').then(function (isConfirmed) {
@@ -2113,38 +2332,76 @@
                         return;
                     }
 
-                    // ボタンを無効化して処理中を表示
-                    btn.disabled = true;
-                    btn.textContent = '送信中...';
-                    btn.style.backgroundColor = '#ccc';
-
-                    // 最終防衛線: 提出直前に lineUserId が無ければ再取得を試みる
-                    new Promise(function (resolveLastChance) {
-                        if (lineUserId) {
-                            resolveLastChance();
-                        } else if (typeof liff !== 'undefined' && liff.isLoggedIn && liff.isLoggedIn()) {
-                            liff.getProfile().then(function (p) {
-                                if (p && p.userId) lineUserId = p.userId;
-                                resolveLastChance();
-                            }).catch(function (e) {
-                                resolveLastChance();
-                            });
-                        } else {
-                            resolveLastChance();
+                    // 重複チェック
+                    var duplicateDates = [];
+                    orders.forEach(function (o) {
+                        var checkDate = normalizeDateString(o.date);
+                        var hasDuplicate = window._currentUserHistory.some(function (h) {
+                            return normalizeDateString(h.OrderDate) === checkDate;
+                        });
+                        if (hasDuplicate && duplicateDates.indexOf(checkDate) === -1) {
+                            var displayDate = o.date.split('/').slice(1).join('/'); // MM/DD
+                            duplicateDates.push(displayDate);
                         }
-                    }).then(function () {
-                        // ロード画面も出す
-                        document.getElementById('loading').style.display = 'flex';
-                        document.getElementById('loadingText').innerText = '送信しています...';
+                    });
 
-                        console.log('Calling submitOrders...');
-                        var orderData = {
-                            category: category,
-                            userId: userId,
-                            userName: userName,
-                            lineId: lineUserId,
-                            orders: orders
-                        };
+                    var decisionPromise;
+                    if (duplicateDates.length > 0) {
+                        var dupMsg = '【重複確認】<br>' +
+                            '以下の日付は、すでに過去の注文が存在します：<br>' +
+                            '<strong style="color:#e63946;">' + duplicateDates.join(', ') + '</strong><br><br>' +
+                            '・<strong>上書き(更新)</strong>：過去の同日注文を自動削除し、今回の注文に差し替えます。<br>' +
+                            '・<strong>追加購入</strong>：過去の注文を残したまま、今回の注文を追加します。';
+                        decisionPromise = showModalAsync(dupMsg, 'three_button');
+                    } else {
+                        decisionPromise = Promise.resolve('append');
+                    }
+
+                    decisionPromise.then(function (choice) {
+                        if (choice === 'cancel') {
+                            return;
+                        }
+
+                        var isOverwrite = (choice === 'overwrite');
+
+                        // ボタンを無効化して処理中を表示
+                        btn.disabled = true;
+                        btn.textContent = '送信中...';
+                        btn.style.backgroundColor = '#ccc';
+
+                        // 最終防衛線: 提出直前に lineUserId が無ければ再取得を試みる
+                        new Promise(function (resolveLastChance) {
+                            if (lineUserId) {
+                                resolveLastChance();
+                            } else if (typeof liff !== 'undefined' && liff.isLoggedIn && liff.isLoggedIn()) {
+                                liff.getProfile().then(function (p) {
+                                    if (p && p.userId) lineUserId = p.userId;
+                                    resolveLastChance();
+                                }).catch(function (e) {
+                                    resolveLastChance();
+                                });
+                            } else {
+                                resolveLastChance();
+                            }
+                        }).then(function () {
+                            // ロード画面も出す
+                            document.getElementById('loading').style.display = 'flex';
+                            document.getElementById('loadingText').innerText = '送信しています...';
+
+                            // 送信データ量を極限まで減らすため、注文リストを "YYYYMMDD:productId:quantity" 形式の圧縮文字列にする
+                            var compressedList = orders.map(function(o) {
+                                var cleanDate = o.date.replace(/\//g, '');
+                                return cleanDate + ':' + o.productId + ':' + o.quantity;
+                            }).join(',');
+
+                            var orderData = {
+                                category: category,
+                                userId: userId,
+                                userName: userName,
+                                lineId: lineUserId,
+                                compressed: compressedList,
+                                isOverwrite: isOverwrite
+                            };
                         gasJsonpFetch('api=submitOrders&data=' + encodeURIComponent(JSON.stringify(orderData)))
                             .then(function (rawRes) {
                                 var res = rawRes;
@@ -2194,7 +2451,16 @@
                                         '</div>';
                                 }
 
-                                if (liff.isInClient()) {
+                                var isInLiff = false;
+                                try {
+                                    if (typeof liff !== 'undefined' && liff.isInClient && liff.isInClient()) {
+                                        isInLiff = true;
+                                    }
+                                } catch (liffErr) {
+                                    console.error("LIFF check error:", liffErr);
+                                }
+
+                                if (isInLiff) {
                                     showModalAsync('注文が完了しました！<br>' + summaryHtml, 'success', shareText).then(function () {
                                         showCompletionScreen();
                                         try { liff.closeWindow(); } catch (e) { }
@@ -2216,6 +2482,7 @@
                             });
                     });
                 });
+            });
             } catch (fatalError) {
                 showModalAsync('システムエラー: ' + fatalError.message, 'alert');
                 var btn2 = document.querySelector('.submit-btn');

@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --primary: #2b4b6f;
+      --primary-hover: #1e3550;
+      --bg: #f8fafc;
+      --card-bg: #ffffff;
+      --text: #1e293b;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --error: #ef4444;
+      --success: #22c55e;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 100%;
+      background: var(--card-bg);
+      border-radius: 12px;
+      box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+      padding: 24px;
+    }
+
+    h3 {
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--primary);
+      margin-bottom: 20px;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 10px;
+    }
+
+    .form-group {
+      margin-bottom: 18px;
+    }
+
+    label {
+      display: block;
+      font-weight: 500;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+
+    input[type="date"], select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 14px;
+      color: var(--text);
+      background-color: #fff;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    input[type="date"]:focus, select:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(43, 75, 111, 0.15);
+    }
+
+    .date-range-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 12px;
+      background-color: var(--primary);
+      color: white;
+      border: none;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 15px;
+      cursor: pointer;
+      transition: background-color 0.2s, transform 0.1s;
+    }
+
+    .btn:hover {
+      background-color: var(--primary-hover);
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn:disabled {
+      background-color: var(--text-muted);
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+
+    /* ローディングスピナー */
+    .spinner {
+      display: none;
+      width: 20px;
+      height: 20px;
+      border: 3px solid rgba(255, 255, 255, 0.3);
+      border-radius: 50%;
+      border-top-color: white;
+      animation: spin 1s ease-in-out infinite;
+      margin-right: 8px;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    #messageArea {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 6px;
+      display: none;
+    }
+
+    .error-msg {
+      background-color: #fee2e2;
+      color: var(--error);
+      border: 1px solid #fca5a5;
+    }
+
+    .success-msg {
+      background-color: #dcfce7;
+      color: var(--success);
+      border: 1px solid #86efac;
+      text-align: center;
+    }
+
+    .pdf-link-btn {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 10px 20px;
+      background-color: var(--success);
+      color: white;
+      text-decoration: none;
+      font-weight: 600;
+      border-radius: 6px;
+      transition: opacity 0.2s;
+    }
+
+    .pdf-link-btn:hover {
+      opacity: 0.9;
+    }
+
+    .hint {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h3>パン配布リストPDF作成</h3>
+    <form id="pdfForm">
+      
+      <div class="form-group">
+        <label for="distributionDate">配布日（PDFに表示する日付）</label>
+        <input type="date" id="distributionDate" required>
+        <div class="hint">リストの日付列に表示される基準日です。</div>
+      </div>
+
+      <div class="form-group">
+        <label>集計対象の注文期間</label>
+        <div class="date-range-group">
+          <div>
+            <input type="date" id="startDate" required>
+            <div class="hint">開始日</div>
+          </div>
+          <div>
+            <input type="date" id="endDate" required>
+            <div class="hint">終了日</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="teamSelect">対象チーム</label>
+        <select id="teamSelect">
+          <option value="">-- 全チーム対象 --</option>
+          <? for (var i = 0; i < teams.length; i++) { ?>
+            <option value="<?= teams[i].code ?>"><?= teams[i].code ?><?= teams[i].name ? ' (' + teams[i].name + ')' : '' ?></option>
+          <? } ?>
+        </select>
+        <div class="hint">※各チームの「配布リスト形式」に基づいて出力されます。</div>
+      </div>
+
+      <button type="submit" id="submitBtn" class="btn">
+        <span id="btnSpinner" class="spinner"></span>
+        <span id="btnText">PDFを作成する</span>
+      </button>
+    </form>
+
+    <div id="messageArea"></div>
+  </div>
+
+  <script>
+    // 初期値のセット（今日の日付）
+    window.onload = function() {
+      var today = new Date();
+      var y = today.getFullYear();
+      var m = ('0' + (today.getMonth() + 1)).slice(-2);
+      var d = ('0' + today.getDate()).slice(-2);
+      var todayStr = y + '-' + m + '-' + d;
+
+      document.getElementById('distributionDate').value = todayStr;
+      document.getElementById('startDate').value = todayStr;
+
+      // 終了日は今日から3日後
+      var end = new Date();
+      end.setDate(today.getDate() + 3);
+      var ey = end.getFullYear();
+      var em = ('0' + (end.getMonth() + 1)).slice(-2);
+      var ed = ('0' + end.getDate()).slice(-2);
+      document.getElementById('endDate').value = ey + '-' + em + '-' + ed;
+    };
+
+    // 配布日を変更した時に、自動で集計期間を同期
+    document.getElementById('distributionDate').addEventListener('change', function() {
+      var distVal = this.value;
+      if (distVal) {
+        document.getElementById('startDate').value = distVal;
+        
+        var distDate = new Date(distVal);
+        distDate.setDate(distDate.getDate() + 3);
+        var y = distDate.getFullYear();
+        var m = ('0' + (distDate.getMonth() + 1)).slice(-2);
+        var d = ('0' + distDate.getDate()).slice(-2);
+        document.getElementById('endDate').value = y + '-' + m + '-' + d;
+      }
+    });
+
+    // フォーム送信処理
+    document.getElementById('pdfForm').addEventListener('submit', function(e) {
+      e.preventDefault();
+
+      var submitBtn = document.getElementById('submitBtn');
+      var btnSpinner = document.getElementById('btnSpinner');
+      var btnText = document.getElementById('btnText');
+      var messageArea = document.getElementById('messageArea');
+
+      // UIをローディング状態へ
+      submitBtn.disabled = true;
+      btnSpinner.style.display = 'inline-block';
+      btnText.innerText = 'PDFを作成中...';
+      messageArea.style.display = 'none';
+      messageArea.className = '';
+      messageArea.innerHTML = '';
+
+      var params = {
+        distributionDate: document.getElementById('distributionDate').value,
+        startDate: document.getElementById('startDate').value,
+        endDate: document.getElementById('endDate').value,
+        teamCode: document.getElementById('teamSelect').value
+      };
+
+      // GASの関数を呼び出し
+      google.script.run
+        .withSuccessHandler(function(result) {
+          submitBtn.disabled = false;
+          btnSpinner.style.display = 'none';
+          btnText.innerText = 'PDFを作成する';
+
+          if (result.success) {
+            messageArea.className = 'success-msg';
+            messageArea.style.display = 'block';
+            messageArea.innerHTML = '<strong>作成が完了しました！</strong><br>' + 
+                                    '<a href="' + result.pdfUrl + '" target="_blank" class="pdf-link-btn">PDFを表示・印刷する</a>';
+          } else {
+            messageArea.className = 'error-msg';
+            messageArea.style.display = 'block';
+            messageArea.innerText = 'エラー: ' + result.message;
+          }
+        })
+        .withFailureHandler(function(err) {
+          submitBtn.disabled = false;
+          btnSpinner.style.display = 'none';
+          btnText.innerText = 'PDFを作成する';
+
+          messageArea.className = 'error-msg';
+          messageArea.style.display = 'block';
+          messageArea.innerText = '通信エラーが発生しました: ' + err.message;
+        })
+        .generateDistributionListPdf(params);
+    });
+  </script>
+</body>
+</html>
