@@ -2745,9 +2745,13 @@ function showDistributionDialog() {
  * パン配布リストPDFを自動生成するコア関数（月まとめ・改ページ対応）
  * @param {Object} params - { targetMonth, teamCode }
  */
+
 function generateDistributionListPdf(params) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var originalVisibleSheets = [];
+  var tempSheets = [];
+  
   try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
     var ordersSheet = ss.getSheetByName('Orders');
     var usersSheet = ss.getSheetByName('Users');
     var menuSheet = ss.getSheetByName('メニュー設定');
@@ -2900,21 +2904,12 @@ function generateDistributionListPdf(params) {
       var folderId = tSettings.folderId || OUTPUT_FOLDER_ID;
       
       var ssId = ss.getId();
-      var tempSheetName = "Temp_Dist_" + tCode + "_" + Utilities.formatDate(new Date(), "GMT+9", "yyyyMMddHHmmss");
-      var tempSheet = ss.insertSheet(tempSheetName);
+      var currentTeamTempSheets = [];
       
       try {
-        var displayHeaders = [];
-        var writeData = [];
-        var pageBreaks = [];
+        var weekCount = 0;
         
-        if (format === "A" || format === "B") {
-          displayHeaders = ['日付', 'カテゴリー', 'UserName', 'ProductName', '個数'];
-        } else if (format === "C") {
-          displayHeaders = ['日付', 'カテゴリー', 'ProductName', 'UserName', '個数'];
-        }
-        
-        // 週（木曜日）ごとに集計して結合するループ
+        // 週（木曜日）ごとに別々の一時シートを作成
         thursdays.forEach(function(thursday) {
           var distDateStr = normalizeDateStringForGAS(thursday); // PDF表示用
           var startCompare = normalizeDateStringForGAS(thursday); // 期間開始
@@ -2929,7 +2924,22 @@ function generateDistributionListPdf(params) {
           
           if (weeklyOrders.length === 0) return;
           
-          var weeklyWriteData = [];
+          weekCount++;
+          
+          // 一時シートの追加
+          var tempSheetName = "Temp_" + tCode + "_W" + weekCount + "_" + Utilities.formatDate(new Date(), "GMT+9", "mmss");
+          var tempSheet = ss.insertSheet(tempSheetName);
+          tempSheets.push(tempSheet);
+          currentTeamTempSheets.push(tempSheet);
+          
+          var displayHeaders = [];
+          var writeData = [];
+          
+          if (format === "A" || format === "B") {
+            displayHeaders = ['日付', 'カテゴリー', 'UserName', 'ProductName', '個数'];
+          } else if (format === "C") {
+            displayHeaders = ['日付', 'カテゴリー', 'ProductName', 'UserName', '個数'];
+          }
           
           if (format === "A") {
             var aggregateMap = {};
@@ -2963,7 +2973,7 @@ function generateDistributionListPdf(params) {
             });
             
             aggList.forEach(function(item) {
-              weeklyWriteData.push([item.date, item.category, item.userName, item.productName, item.quantity]);
+              writeData.push([item.date, item.category, item.userName, item.productName, item.quantity]);
             });
             
           } else if (format === "B") {
@@ -3000,7 +3010,7 @@ function generateDistributionListPdf(params) {
             });
             
             aggList.forEach(function(item) {
-              weeklyWriteData.push([item.date, item.category, item.userName, item.productName, item.quantity]);
+              writeData.push([item.date, item.category, item.userName, item.productName, item.quantity]);
             });
             
           } else if (format === "C") {
@@ -3037,75 +3047,88 @@ function generateDistributionListPdf(params) {
             });
             
             aggList.forEach(function(item) {
-              weeklyWriteData.push([item.date, item.category, item.productName, item.userName, item.quantity]);
+              writeData.push([item.date, item.category, item.productName, item.userName, item.quantity]);
             });
           }
           
-          if (weeklyWriteData.length > 0) {
-            if (writeData.length > 0) {
-              pageBreaks.push(writeData.length + 1);
+          // シートへの書き込みと装飾
+          tempSheet.appendRow(displayHeaders);
+          if (writeData.length > 0) {
+            tempSheet.getRange(2, 1, writeData.length, displayHeaders.length).setValues(writeData);
+          }
+          
+          var lastRow = tempSheet.getLastRow();
+          if (lastRow >= 1) {
+            tempSheet.setFrozenRows(1); // 1行目固定 (ヘッダーリピート)
+            
+            var allRange = tempSheet.getRange(1, 1, lastRow, displayHeaders.length);
+            allRange.setFontFamily("Arial");
+            allRange.setFontSize(10);
+            allRange.setVerticalAlignment("middle");
+            allRange.setWrap(true);
+            
+            var headerRange = tempSheet.getRange(1, 1, 1, displayHeaders.length);
+            headerRange.setBackground("#2c3e50");
+            headerRange.setFontColor("#ffffff");
+            headerRange.setFontWeight("bold");
+            headerRange.setHorizontalAlignment("center");
+            
+            if (lastRow >= 2) {
+              tempSheet.getRange(2, 1, lastRow - 1, 2).setHorizontalAlignment("center");
+              
+              if (format === "A" || format === "B") {
+                tempSheet.getRange(2, 3, lastRow - 1, 1).setHorizontalAlignment("center");
+                tempSheet.getRange(2, 4, lastRow - 1, 1).setHorizontalAlignment("left");
+                tempSheet.getRange(2, 5, lastRow - 1, 1).setHorizontalAlignment("center");
+              } else if (format === "C") {
+                tempSheet.getRange(2, 3, lastRow - 1, 1).setHorizontalAlignment("left");
+                tempSheet.getRange(2, 4, lastRow - 1, 1).setHorizontalAlignment("center");
+                tempSheet.getRange(2, 5, lastRow - 1, 1).setHorizontalAlignment("center");
+              }
+              
+              var dataRange = tempSheet.getRange(2, 1, lastRow - 1, displayHeaders.length);
+              dataRange.setBorder(true, true, true, true, true, true, "#cccccc", SpreadsheetApp.BorderStyle.SOLID);
+              headerRange.setBorder(true, true, true, true, true, true, "#ffffff", SpreadsheetApp.BorderStyle.SOLID);
+              
+              // 安全なメモリベースのセル結合（マージ）
+              applyMergeRanges(tempSheet, writeData);
             }
-            writeData = writeData.concat(weeklyWriteData);
+            
+            tempSheet.autoResizeColumns(1, displayHeaders.length);
+            for (var c = 1; c <= displayHeaders.length; c++) {
+              var currentWidth = tempSheet.getColumnWidth(c);
+              tempSheet.setColumnWidth(c, currentWidth + 35);
+            }
           }
         });
         
-        // 書き込み
-        tempSheet.appendRow(displayHeaders);
-        if (writeData.length > 0) {
-          tempSheet.getRange(2, 1, writeData.length, displayHeaders.length).setValues(writeData);
+        if (currentTeamTempSheets.length === 0) {
+          continue;
         }
         
-        var lastRow = tempSheet.getLastRow();
-        
-        // --- 装飾 ---
-        if (lastRow >= 1) {
-          tempSheet.setFrozenRows(1);
-          
-          var allRange = tempSheet.getRange(1, 1, lastRow, displayHeaders.length);
-          allRange.setFontFamily("Arial");
-          allRange.setFontSize(10);
-          allRange.setVerticalAlignment("middle");
-          allRange.setWrap(true);
-          
-          var headerRange = tempSheet.getRange(1, 1, 1, displayHeaders.length);
-          headerRange.setBackground("#2c3e50");
-          headerRange.setFontColor("#ffffff");
-          headerRange.setFontWeight("bold");
-          headerRange.setHorizontalAlignment("center");
-          
-          if (lastRow >= 2) {
-            tempSheet.getRange(2, 1, lastRow - 1, 2).setHorizontalAlignment("center");
-            
-            if (format === "A" || format === "B") {
-              tempSheet.getRange(2, 3, lastRow - 1, 1).setHorizontalAlignment("center");
-              tempSheet.getRange(2, 4, lastRow - 1, 1).setHorizontalAlignment("left");
-              tempSheet.getRange(2, 5, lastRow - 1, 1).setHorizontalAlignment("center");
-            } else if (format === "C") {
-              tempSheet.getRange(2, 3, lastRow - 1, 1).setHorizontalAlignment("left");
-              tempSheet.getRange(2, 4, lastRow - 1, 1).setHorizontalAlignment("center");
-              tempSheet.getRange(2, 5, lastRow - 1, 1).setHorizontalAlignment("center");
-            }
-            
-            var dataRange = tempSheet.getRange(2, 1, lastRow - 1, displayHeaders.length);
-            dataRange.setBorder(true, true, true, true, true, true, "#cccccc", SpreadsheetApp.BorderStyle.SOLID);
-            headerRange.setBorder(true, true, true, true, true, true, "#ffffff", SpreadsheetApp.BorderStyle.SOLID);
-            
-            // 安全なメモリベースのセル結合（マージ）
-            applyMergeRanges(tempSheet, writeData);
+        // --- 既存の通常シートを非表示にする ---
+        var allSheets = ss.getSheets();
+        allSheets.forEach(function(s) {
+          // 一時シート(Temp_で始まる名)以外の通常シートを退避
+          if (s.getName().indexOf("Temp_") !== 0 && !s.isSheetHidden()) {
+            originalVisibleSheets.push(s);
           }
-          
-          tempSheet.autoResizeColumns(1, displayHeaders.length);
-          for (var c = 1; c <= displayHeaders.length; c++) {
-            var currentWidth = tempSheet.getColumnWidth(c);
-            tempSheet.setColumnWidth(c, currentWidth + 35);
-          }
-          
-          pageBreaks.forEach(function(rowNum) {
-            tempSheet.setRowPageBreak(rowNum);
-          });
-        }
+        });
         
-        // --- PDF出力 ---
+        originalVisibleSheets.forEach(function(s) {
+          s.hideSheet();
+        });
+        
+        // 他のチームの一時シートを非表示、このチームの一時シートだけを表示
+        tempSheets.forEach(function(s) {
+          if (currentTeamTempSheets.indexOf(s) === -1) {
+            s.hideSheet();
+          } else {
+            s.showSheet();
+          }
+        });
+        
+        // --- PDF出力 (gidなしで表示シート群を1ファイルに結合) ---
         var folder = DriveApp.getFolderById(folderId);
         var pdfUrl = "https://docs.google.com/spreadsheets/d/" + ssId + "/export?" + 
             "exportFormat=pdf&format=pdf" + 
@@ -3113,8 +3136,7 @@ function generateDistributionListPdf(params) {
             "&portrait=true" + 
             "&fitw=true" + 
             "&gridlines=false" + 
-            "&printtitle=false&sheetnames=false&fzr=true" + 
-            "&gid=" + tempSheet.getSheetId();
+            "&printtitle=false&sheetnames=false&fzr=true";
             
         var response = UrlFetchApp.fetch(pdfUrl, {
           headers: {
@@ -3135,7 +3157,14 @@ function generateDistributionListPdf(params) {
         }
         
       } finally {
-        ss.deleteSheet(tempSheet);
+        originalVisibleSheets.forEach(function(s) {
+          try { s.showSheet(); } catch(e){}
+        });
+        originalVisibleSheets = [];
+        
+        currentTeamTempSheets.forEach(function(s) {
+          try { ss.deleteSheet(s); } catch(e){}
+        });
       }
     }
     
