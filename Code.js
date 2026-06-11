@@ -3690,7 +3690,7 @@ function generateOrderAggregationSheet(params) {
       }
     });
     copiedSheet.setName("発注リスト_" + year + "年" + month + "月");
-    copiedSheet.setGridlinesVisible(true);
+    copiedSheet.setHiddenGridlines(false);
     
     if (folderId) {
       try {
