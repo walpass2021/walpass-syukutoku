@@ -1245,7 +1245,7 @@ function ensureSheetsExist(ss) {
             // 既存シートのヘッダー差分を検出し自動追加
             let lastCol = sheet.getLastColumn();
             if (lastCol > 0) {
-                let currentHeaders = sheet.getRange(1, 1, 1, latestCol === undefined ? lastCol : latestCol).getValues()[0];
+                let currentHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
                 let missingHeaders = def.headers.filter(function(h) { return currentHeaders.indexOf(h) === -1; });
                 if (missingHeaders.length > 0) {
                     sheet.getRange(1, lastCol + 1, 1, missingHeaders.length).setValues([missingHeaders]);
