@@ -1478,8 +1478,8 @@ function generateInvoicePdfs() {
                 teamTemplates[tCode] = mData[m][cTemp];
                 teamSettingsMap[tCode] = {
                     format: (cFormat !== -1) ? String(mData[m][cFormat] || "").trim() : "",
-                    label1: (cL1 !== -1) ? String(mData[m][cL1] || "補食パン").trim() : "補食パン",
-                    label2: (cL2 !== -1) ? String(mData[m][cL2] || "スポーツ弁当").trim() : "スポーツ弁当",
+                    label1: (cL1 !== -1) ? String(mData[m][cL1] || "アスリート向け補食パン").trim() : "アスリート向け補食パン",
+                    label2: (cL2 !== -1) ? String(mData[m][cL2] || "アスリート向け弁当").trim() : "アスリート向け弁当",
                     folderId: (cFolder !== -1) ? String(mData[m][cFolder] || "").trim() : ""
                 };
             }
@@ -1526,7 +1526,7 @@ function generateInvoicePdfs() {
             var dateStr = today.getFullYear() + "年" + (today.getMonth() + 1) + "月" + today.getDate() + "日";
             var deadlineStr = deadline.getFullYear() + "年" + (deadline.getMonth() + 1) + "月" + deadline.getDate() + "日";
 
-            var teamConf = teamSettingsMap[teamCode] || { label1: "補食パン", label2: "スポーツ弁当", format: "" };
+            var teamConf = teamSettingsMap[teamCode] || { label1: "アスリート向け補食パン", label2: "アスリート向け弁当", format: "" };
             
             // --- 内訳生成 ---
             var currentMonthItems = [];
@@ -1683,8 +1683,8 @@ function executeBillingSend(isAuto) {
             var tCode = mData[m][cT];
             if (tCode) {
                 teamSettingsMap[tCode] = {
-                    label1: (cL1 !== -1) ? String(mData[m][cL1] || "補食パン").trim() : "補食パン",
-                    label2: (cL2 !== -1) ? String(mData[m][cL2] || "スポーツ弁当").trim() : "スポーツ弁当"
+                    label1: (cL1 !== -1) ? String(mData[m][cL1] || "アスリート向け補食パン").trim() : "アスリート向け補食パン",
+                    label2: (cL2 !== -1) ? String(mData[m][cL2] || "アスリート向け弁当").trim() : "アスリート向け弁当"
                 };
             }
         }
@@ -1723,7 +1723,7 @@ function executeBillingSend(isAuto) {
             if (colU1A !== -1) totalInvoiceAmount += (Number(data[i][colU1A]) || 0);
             if (colU2A !== -1) totalInvoiceAmount += (Number(data[i][colU2A]) || 0);
 
-            var teamConf = teamSettingsMap[teamCode] || { label1: "補食パン", label2: "スポーツ弁当" };
+            var teamConf = teamSettingsMap[teamCode] || { label1: "アスリート向け補食パン", label2: "アスリート向け弁当" };
             var breakdownParts = [];
             if (currentAmount > 0) breakdownParts.push(teamConf.label1 + ":¥" + currentAmount.toLocaleString());
             if (bentoAmount > 0) breakdownParts.push(teamConf.label2 + ":¥" + bentoAmount.toLocaleString());
