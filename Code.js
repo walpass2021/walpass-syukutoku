@@ -1208,6 +1208,31 @@ function ensureSheetsExist(ss) {
         '発注リスト曜日グループ': 'パン発注リストを作成する際の曜日の集計ペア。カンマ区切りで入力します（例: 火水,木金）。'
     };
 
+    const usersSettingNotes = {
+        'UserID': 'ユーザーの一意の識別番号（LINEのユーザーIDなど）。',
+        'Name': 'ユーザーのお名前（漢字）。',
+        'Category': 'ユーザーのカテゴリー（例: 選手、指導者、スタッフなど）。',
+        'DeliveryType': '配送方法の指定。',
+        'LINE_ID': 'LINE送信用の個別ID。通常はUserIDと同じになります。',
+        '総合計(個数)': '対象期間内に注文されたパンの合計個数（自動計算されます）。',
+        '単価': 'パン1個あたりの適用単価。',
+        '請求金額': 'パンの請求金額（総合計(個数) × 単価 で自動計算されます）。',
+        '時期': '請求対象の年月（例: 2026年6月分）。',
+        'カタカナ名': 'ユーザーのお名前（カタカナ）。請求書の宛名などに使用されます。',
+        'チーム記号': 'ユーザーが所属するチームの記号（例: A）。メニュー設定シートのチーム記号と一致させてください。',
+        'チーム名': 'ユーザーが所属するチーム名。',
+        'パン未払_時期': 'パンの未払分がある場合、その対象時期（例: 5月分）。',
+        'パン未払_金額': 'パンの未払金額。',
+        '弁当未払_時期': 'お弁当の未払分がある場合、その対象時期（例: 5月分）。',
+        '弁当未払_金額': 'お弁当の未払金額。',
+        '固定数量': '毎回自動で入る注文個数がある場合の設定個数。',
+        'お弁当_時期': '今月請求するお弁当の対象時期（例: 6月分）。',
+        'お弁当_金額': '今月請求するお弁当の金額。',
+        '請求書送信済': 'LINEで請求書を送信完了した場合にチェック（TRUE）または ✅ が入ります。送信前に手動でチェックを入れて送信をスキップさせることも可能です。',
+        '請求書PDFリンク': '作成された請求書PDFのGoogleドライブリンク。自動で書き込まれます。',
+        'リッチメニュー状況': 'ユーザーのLINE上でのリッチメニュー反映状況（自動管理されます）。'
+    };
+
     sheets.forEach(function (def) {
         let sheet = ss.getSheetByName(def.name);
         if (!sheet) {
@@ -1217,7 +1242,7 @@ function ensureSheetsExist(ss) {
             // 既存シートのヘッダー差分を検出し自動追加
             let lastCol = sheet.getLastColumn();
             if (lastCol > 0) {
-                let currentHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+                let currentHeaders = sheet.getRange(1, 1, 1, latestCol === undefined ? lastCol : latestCol).getValues()[0];
                 let missingHeaders = def.headers.filter(function(h) { return currentHeaders.indexOf(h) === -1; });
                 if (missingHeaders.length > 0) {
                     sheet.getRange(1, lastCol + 1, 1, missingHeaders.length).setValues([missingHeaders]);
@@ -1227,13 +1252,17 @@ function ensureSheetsExist(ss) {
             }
         }
 
-        // ヘッダーメモの設定 (メニュー設定のみ)
-        if (def.name === 'メニュー設定') {
+        // ヘッダーメモの設定 (メニュー設定 & Users)
+        if (def.name === 'メニュー設定' || def.name === 'Users') {
             let latestCol = sheet.getLastColumn();
             if (latestCol > 0) {
                 let currentHeaders = sheet.getRange(1, 1, 1, latestCol).getValues()[0];
                 let notes = currentHeaders.map(function(h) {
-                    return menuSettingNotes[h] || '';
+                    if (def.name === 'メニュー設定') {
+                        return menuSettingNotes[h] || '';
+                    } else {
+                        return usersSettingNotes[h] || '';
+                    }
                 });
                 sheet.getRange(1, 1, 1, latestCol).setNotes([notes]);
             }
