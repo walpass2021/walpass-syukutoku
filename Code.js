@@ -1164,6 +1164,9 @@ function getDataFromSheet(sheet) {
  * 初期セットアップ用：シート作成
  */
 function ensureSheetsExist(ss) {
+    if (!ss) {
+        ss = SpreadsheetApp.getActiveSpreadsheet();
+    }
     const sheets = [
         { name: 'Orders', headers: ['Timestamp', 'カテゴリー', 'UserID', 'UserName', 'OrderDate', 'ProductID', 'ProductName', 'Quantity'] },
         { name: 'Products', headers: ['ProductID', 'Name', 'Price', 'Category'] },
