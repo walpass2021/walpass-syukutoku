@@ -518,6 +518,7 @@ function bindLineIdToUser(userId, lineId) {
 
         const colUserID = findColIndex(headers, 'UserID');
         let colLineId = findColIndex(headers, 'LINE_ID');
+        if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
         const colTeamCode = findColIndex(headers, 'チーム記号');
 
         if (colUserID === -1 || colLineId === -1) {
@@ -610,7 +611,7 @@ function submitOrders(orderData) {
                 const u = usersData[i];
                 // 名前またはLINE IDで一致を確認
                 if (String(u['Name']).trim() === String(userName).trim() ||
-                    (lineId && String(u['LINE_ID']).trim() === String(lineId).trim())) {
+                    (lineId && String(u['LINE_ID'] || u['LINE ID'] || "").trim() === String(lineId).trim())) {
                     category = u['Category'] || category;
                     userId = u['UserID'] || userId;
                     break;
@@ -1170,7 +1171,7 @@ function ensureSheetsExist(ss) {
     const sheets = [
         { name: 'Orders', headers: ['Timestamp', 'カテゴリー', 'UserID', 'UserName', 'OrderDate', 'ProductID', 'ProductName', 'Quantity'] },
         { name: 'Products', headers: ['ProductID', 'Name', 'Price', 'Category'] },
-        { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE_ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', '請求書PDFリンク', 'リッチメニュー状況'] },
+        { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', 'リッチメニュー状況', '請求書PDFリンク', 'Stripe顧客ID', 'カード登録状況', '当月決済ステータス'] },
         { name: 'DeliveryRules', headers: ['DeliveryType', 'Dates', 'MustOrderAllDays'] },
         { name: 'メニュー設定', headers: ['チーム記号', 'メニューID', 'チームロゴ画像URL', 'テーマカラー', 'リッチメニュードライブ画像ID', 'パスコード', 'ボタン1', 'ボタン2', 'ボタン3', 'ボタン4', 'ボタン5', 'ボタン6', '請求書テンプレートID', '内訳表示形式', 'カレンダーID', 'サブタイトル色', '当月項目1ラベル', '当月項目2ラベル', '請求書保存先フォルダID', 'カード決済導入', '利用規約URL', '最低注文個数', '割引対象個数', '割引後単価', 'サイクル機能非表示', '平均単価_基準数量', '平均単価_達成単価', '平均単価_通常単価', '配布リスト形式', '出力ファイル形式', '発注リスト曜日グループ'] },
         { name: 'LINE受信箱', headers: ['受信日時', '送信されたお名前', 'LINEユーザーID'] },
@@ -1216,7 +1217,7 @@ function ensureSheetsExist(ss) {
         'Name': 'ユーザーのお名前（漢字）。',
         'Category': 'ユーザーのカテゴリー（例: 選手、指導者、スタッフなど）。',
         'DeliveryType': '配送方法の指定。',
-        'LINE_ID': 'LINE送信用の個別ID。通常はUserIDと同じになります。',
+        'LINE ID': 'LINE送信用の個別ID。通常はUserIDと同じになります。',
         '総合計(個数)': '対象期間内に注文されたパンの合計個数（自動計算されます）。',
         '単価': 'パン1個あたりの適用単価。',
         '請求金額': 'パンの請求金額（総合計(個数) × 単価 で自動計算されます）。',
@@ -1232,8 +1233,11 @@ function ensureSheetsExist(ss) {
         'お弁当_時期': '今月請求するお弁当の対象時期（例: 6月分）。',
         'お弁当_金額': '今月請求するお弁当の金額。',
         '請求書送信済': 'LINEで請求書を送信完了した場合にチェック（TRUE）または ✅ が入ります。送信前に手動でチェックを入れて送信をスキップさせることも可能です。',
+        'リッチメニュー状況': 'ユーザーのLINE上でのリッチメニュー反映状況（自動管理されます）。',
         '請求書PDFリンク': '作成された請求書PDFのGoogleドライブリンク。自動で書き込まれます。',
-        'リッチメニュー状況': 'ユーザーのLINE上でのリッチメニュー反映状況（自動管理されます）。'
+        'Stripe顧客ID': 'Stripe（カード決済システム）における顧客識別ID。',
+        'カード登録状況': 'ユーザーのクレジットカードの登録状況（登録済、未登録など）。',
+        '当月決済ステータス': '当月のクレジットカード自動決済の処理状況（決済完了、未決済など）。'
     };
 
     sheets.forEach(function (def) {
@@ -2014,6 +2018,7 @@ function handleSheetEdit(e) {
 
         var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
         var colLineId = findColIndex(headers, 'LINE_ID');
+        if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
         var colTeam = findColIndex(headers, 'チーム記号');
         
         if (col === (colLineId + 1) || col === (colTeam + 1)) {
@@ -2553,6 +2558,7 @@ function executeStripeBatchPayments() {
     var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
     var colName = findColIndex(headers, 'Name');
     var colLineId = findColIndex(headers, 'LINE_ID');
+    if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
     var colBill = findColIndex(headers, '請求金額');
     var colBento = findColIndex(headers, 'お弁当_金額');
     var colBentoMibarai = findColIndex(headers, '弁当未払_金額');
