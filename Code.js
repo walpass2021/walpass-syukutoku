@@ -211,7 +211,8 @@ function doGet(e) {
             if (action === 'getInitialData') {
                 var lineId = e.parameter.lineId || null;
                 var teamCode = e.parameter.teamCode || null;
-                result = getInitialData(lineId, teamCode);
+                var mode = e.parameter.mode || null;
+                result = getInitialData(lineId, teamCode, mode);
             } else if (action === 'getOrderHistory') {
                 var lineId = e.parameter.lineId || null;
                 var userId = e.parameter.userId || null;
@@ -262,11 +263,10 @@ function doGet(e) {
 /**
  * 必要な初期データ（商品一覧、ユーザー一覧など）を取得する
  */
-function getInitialData(lineId, urlTeamCode) {
+function getInitialData(lineId, urlTeamCode, mode) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
-    // シートが存在しない場合は作成（初回用）
-    ensureSheetsExist(ss);
+    // (高速化のため日々の起動時はシート存在チェックをスキップ。スプレッドシート起動時のonOpenのみで実行させます)
 
     var productsSheet = ss.getSheetByName('Products');
     var products = getDataFromSheet(productsSheet);
@@ -280,64 +280,56 @@ function getInitialData(lineId, urlTeamCode) {
     var isBound = false;
     var boundUserName = "";
     var filteredUsers = [];
-    var data = [];
 
-    var lastRow = usersSheet.getLastRow();
-    if (lastRow >= 2) {
-        var maxCol = Math.max(usersSheet.getLastColumn(), 1);
-        var rawData = usersSheet.getRange(1, 1, lastRow, maxCol).getValues();
-        var headers = rawData[0];
-        var data = rawData.slice(1);
-
-        // 列番号をヘッダー名から探す (柔軟な一致)
-        var colLineId = findColIndex(headers, 'LINE_ID');
-        if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
-        var colTeamCode = findColIndex(headers, 'チーム記号');
-        var colUserID = findColIndex(headers, 'UserID');
-        var colName = findColIndex(headers, 'Name');
-
+    if (allUsersObj.length > 0) {
         // 1. LINE IDで登録済みかチェック
-        if (lineId && colLineId !== -1) {
-            for (let i = 0; i < data.length; i++) {
-                const sheetLineIdValue = String(data[i][colLineId] || "").replace(/，/g, ",").trim();
+        if (lineId) {
+            for (let i = 0; i < allUsersObj.length; i++) {
+                const u = allUsersObj[i];
+                // 表記揺れ（LINE_ID、LINE ID）を許容してLINE IDを取得
+                const sheetLineIdValue = String(u['LINE_ID'] || u['LINE ID'] || "").replace(/，/g, ",").trim();
                 const sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
                 
                 if (sheetLineIds.indexOf(lineId) !== -1) {
-                    isBound = true;
-                    // 正答：colNameが指す先のセル値を取得。colNameそのものを評価しない
-                    boundUserName = (colName !== -1) ? String(data[i][colName] || "").trim() : "";
-                    if (i < allUsersObj.length) {
-                        filteredUsers.push(allUsersObj[i]);
+                    var tempName = String(u['Name'] || "").trim();
+                    // 名前が登録されていて、かつ「未設定」「未登録」「仮登録」などではない場合のみ「紐付け済み」とする
+                    if (tempName && tempName !== "未設定" && tempName !== "未登録" && tempName !== "仮登録") {
+                        isBound = true;
+                        boundUserName = tempName;
+                        filteredUsers.push(u);
+                        console.log("Matched bound user: " + boundUserName + " (row " + (i + 2) + ")");
+                        break;
                     }
-                    console.log("Matched bound user: " + boundUserName + " (row " + (i + 2) + ")");
-                    break;
                 }
             }
         }
 
         // 2. 未登録の場合は登録候補者リストを作成
-        if (!isBound && colTeamCode !== -1) {
-            for (let i = 0; i < data.length; i++) {
-                const teamCode = String(data[i][colTeamCode] || "").trim();
-                if (i < allUsersObj.length) {
-                    // urlTeamCode が指定されていればそのチームのみ、指定されていなければ（または 'null' なら）全ユーザーを出す
-                    if (!urlTeamCode || urlTeamCode === 'null' || teamCode === urlTeamCode) {
-                        filteredUsers.push(allUsersObj[i]);
-                    }
+        if (!isBound) {
+            for (let i = 0; i < allUsersObj.length; i++) {
+                const u = allUsersObj[i];
+                const teamCode = String(u['チーム記号'] || "").trim();
+                // urlTeamCode が指定されていればそのチームのみ、指定されていなければ（または 'null' なら）全ユーザーを出す
+                if (!urlTeamCode || urlTeamCode === 'null' || teamCode === urlTeamCode) {
+                    filteredUsers.push(u);
                 }
             }
         }
     }
 
-    // 3. チームの選択肢を提供（UI側でのフィルタリング用）
+    // 3. メニュー設定シートのデータを1回だけロード（重複読み込み防止キャッシュ）
     var availableTeams = [];
+    var menuHeaders = [];
+    var menuData = [];
     var menuSheet = ss.getSheetByName('メニュー設定');
     if (menuSheet) {
         var menuLastRow = menuSheet.getLastRow();
         if (menuLastRow >= 2) {
             var menuMaxCol = Math.max(menuSheet.getLastColumn(), 1);
-            var menuHeaders = menuSheet.getRange(1, 1, 1, menuMaxCol).getValues()[0];
-            var menuData = menuSheet.getRange(2, 1, menuLastRow - 1, menuMaxCol).getValues();
+            menuHeaders = menuSheet.getRange(1, 1, 1, menuMaxCol).getValues()[0];
+            menuData = menuSheet.getRange(2, 1, menuLastRow - 1, menuMaxCol).getValues();
+            
+            // チーム記号とStripe決済の列を探す
             var colStripe = findColIndex(menuHeaders, 'カード決済導入');
             if (colStripe === -1) colStripe = findColIndex(menuHeaders, 'カード決済');
             if (colStripe === -1) {
@@ -349,8 +341,7 @@ function getInitialData(lineId, urlTeamCode) {
                     }
                 }
             }
-
-            // チーム記号の列を動的検索 (憲法「7.1 スプレッドシート列検索の原則」準拠)
+            
             var colTeam = findColIndex(menuHeaders, 'チーム記号');
             if (colTeam === -1) {
                 for (var hi = 0; hi < menuHeaders.length; hi++) {
@@ -361,15 +352,14 @@ function getInitialData(lineId, urlTeamCode) {
                     }
                 }
             }
-            if (colTeam === -1) colTeam = 0; // フォールバック
+            if (colTeam === -1) colTeam = 0;
 
             for (var mi = 0; mi < menuData.length; mi++) {
-                var tc = String(menuData[mi][colTeam] || "").trim(); // 動的に取得した列からチーム記号を取得
+                var tc = String(menuData[mi][colTeam] || "").trim();
                 if (tc) {
                     var isStripe = false;
                     if (colStripe !== -1) {
                         var val = String(menuData[mi][colStripe] || "").trim().toLowerCase();
-                        // 漢数字ゼロ、白丸記号、大きな白丸、二重丸、漢字・ひらがなの「まる」を完全網羅
                         isStripe = (val === "true" || val === "〇" || val === "○" || val === "◯" || val === "◎" || val.indexOf("true") !== -1 || val.indexOf("導入") !== -1 || val === "1" || val === "yes" || val === "on" || val.indexOf("丸") !== -1 || val.indexOf("まる") !== -1);
                     }
                     availableTeams.push({
@@ -381,6 +371,14 @@ function getInitialData(lineId, urlTeamCode) {
         }
     }
 
+    var orders = [];
+    if (mode === 'history' && isBound && filteredUsers.length > 0) {
+        var historyRes = getOrderHistory(lineId, filteredUsers[0].UserID);
+        if (historyRes && historyRes.success) {
+            orders = historyRes.orders;
+        }
+    }
+
     return {
         products: products,
         users: filteredUsers,
@@ -389,8 +387,9 @@ function getInitialData(lineId, urlTeamCode) {
         boundUserName: boundUserName,
         availableTeams: availableTeams,
         urlTeamCode: urlTeamCode, // 追加：フロント側でのパスコードスキップ判定用
-        teamSettings: getUserTeamSettings(lineId, urlTeamCode), // ★ Stripeバナー制御等のリアルタイム解決に利用
-        isStripeTestMode: getStripeApiKey().indexOf('sk_test_') === 0 // ★追加：テストモード判定用
+        teamSettings: getUserTeamSettings(lineId, urlTeamCode, allUsersObj, menuData, menuHeaders), // キャッシュデータを渡す！
+        isStripeTestMode: getStripeApiKey().indexOf('sk_test_') === 0, // ★追加：テストモード判定用
+        orders: orders // 通信削減のために履歴データを合算して返却
     };
 }
 
@@ -1044,27 +1043,41 @@ function getCalendarIdByTeam(teamCode) {
 /**
  * ユーザーのLINE IDからチームを特定し、UIカスタマイズ用設定を返す
  */
-function getUserTeamSettings(lineId, urlTeamCode) {
+function getUserTeamSettings(lineId, urlTeamCode, cachedUsers, cachedMenuData, cachedMenuHeaders) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var targetTeamCode = urlTeamCode || null;
 
     if (lineId) {
-        const usersSheet = ss.getSheetByName('Users');
-        if (usersSheet) {
-            const usersLastRow = usersSheet.getLastRow();
-            if (usersLastRow >= 2) {
-                const headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
-                const colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
-                const colTeamCode = findColIndex(headers, 'チーム記号');
-                
-                if (colLineId !== -1 && colTeamCode !== -1) {
-                    const data = usersSheet.getRange(2, 1, usersLastRow - 1, headers.length).getValues();
-                    for (let i = 0; i < data.length; i++) {
-                        const sheetLineIdValue = String(data[i][colLineId] || "").replace(/，/g, ",").trim();
-                        const sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
-                        if (sheetLineIds.indexOf(lineId) !== -1) {
-                            targetTeamCode = String(data[i][colTeamCode] || "").trim();
-                            break;
+        if (cachedUsers && cachedUsers.length > 0) {
+            // キャッシュされたユーザーデータを使用（Usersシートの再ロードを回避して高速化）
+            for (let i = 0; i < cachedUsers.length; i++) {
+                const u = cachedUsers[i];
+                const sheetLineIdValue = String(u['LINE_ID'] || u['LINE ID'] || "").replace(/，/g, ",").trim();
+                const sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
+                if (sheetLineIds.indexOf(lineId) !== -1) {
+                    targetTeamCode = String(u['チーム記号'] || "").trim();
+                    break;
+                }
+            }
+        } else {
+            // 互換性フォールバック：Usersシートから直接読み込み
+            const usersSheet = ss.getSheetByName('Users');
+            if (usersSheet) {
+                const usersLastRow = usersSheet.getLastRow();
+                if (usersLastRow >= 2) {
+                    const headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+                    const colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
+                    const colTeamCode = findColIndex(headers, 'チーム記号');
+                    
+                    if (colLineId !== -1 && colTeamCode !== -1) {
+                        const data = usersSheet.getRange(2, 1, usersLastRow - 1, headers.length).getValues();
+                        for (let i = 0; i < data.length; i++) {
+                            const sheetLineIdValue = String(data[i][colLineId] || "").replace(/，/g, ",").trim();
+                            const sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
+                            if (sheetLineIds.indexOf(lineId) !== -1) {
+                                targetTeamCode = String(data[i][colTeamCode] || "").trim();
+                                break;
+                            }
                         }
                     }
                 }
@@ -1077,64 +1090,75 @@ function getUserTeamSettings(lineId, urlTeamCode) {
     }
 
     if (targetTeamCode) {
-        const menuSheet = ss.getSheetByName('メニュー設定');
-        if (menuSheet) {
-            const menuLastRow = menuSheet.getLastRow();
-            if (menuLastRow >= 2) {
-                const headers = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
-                const menuData = menuSheet.getRange(2, 1, menuLastRow - 1, headers.length).getValues();
-                
-                const colTeam = findColIndex(headers, 'チーム記号');
-                const colLogo = findColIndex(headers, 'チームロゴ画像URL');
-                const colColor = findColIndex(headers, 'テーマカラー');
-                const colSubColor = findColIndex(headers, 'サブタイトル色');
-                const colCal = findColIndex(headers, 'カレンダーID') !== -1 ? findColIndex(headers, 'カレンダーID') : findColIndex(headers, '配送カレンダーID');
-                var colStripe = findColIndex(headers, 'カード決済導入');
-                const colAvgLimitQty = findColIndex(headers, '平均単価_基準数量');
-                const colAvgPromoPrice = findColIndex(headers, '平均単価_達成単価');
-                const colAvgNormalPrice = findColIndex(headers, '平均単価_通常単価');
-                if (colStripe === -1) colStripe = findColIndex(headers, 'カード決済');
-                if (colStripe === -1) {
-                    for (var hi = 0; hi < headers.length; hi++) {
-                        var hStr = String(headers[hi] || "").toLowerCase().replace(/\s/g, "");
-                        if (hStr.indexOf("カード") !== -1 || hStr.indexOf("決済導入") !== -1 || hStr.indexOf("stripe") !== -1) {
-                            colStripe = hi;
-                            break;
-                        }
+        var headers = null;
+        var menuData = null;
+
+        if (cachedMenuData && cachedMenuHeaders) {
+            // キャッシュされたメニュー設定データを使用（メニュー設定シートの再ロードを回避して高速化）
+            headers = cachedMenuHeaders;
+            menuData = cachedMenuData;
+        } else {
+            // 互換性フォールバック：メニュー設定シートから直接読み込み
+            const menuSheet = ss.getSheetByName('メニュー設定');
+            if (menuSheet) {
+                const menuLastRow = menuSheet.getLastRow();
+                if (menuLastRow >= 2) {
+                    headers = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
+                    menuData = menuSheet.getRange(2, 1, menuLastRow - 1, headers.length).getValues();
+                }
+            }
+        }
+
+        if (menuData && headers) {
+            const colTeam = findColIndex(headers, 'チーム記号');
+            const colLogo = findColIndex(headers, 'チームロゴ画像URL');
+            const colColor = findColIndex(headers, 'テーマカラー');
+            const colSubColor = findColIndex(headers, 'サブタイトル色');
+            const colCal = findColIndex(headers, 'カレンダーID') !== -1 ? findColIndex(headers, 'カレンダーID') : findColIndex(headers, '配送カレンダーID');
+            var colStripe = findColIndex(headers, 'カード決済導入');
+            const colAvgLimitQty = findColIndex(headers, '平均単価_基準数量');
+            const colAvgPromoPrice = findColIndex(headers, '平均単価_達成単価');
+            const colAvgNormalPrice = findColIndex(headers, '平均単価_通常単価');
+            if (colStripe === -1) colStripe = findColIndex(headers, 'カード決済');
+            if (colStripe === -1) {
+                for (var hi = 0; hi < headers.length; hi++) {
+                    var hStr = String(headers[hi] || "").toLowerCase().replace(/\s/g, "");
+                    if (hStr.indexOf("カード") !== -1 || hStr.indexOf("決済導入") !== -1 || hStr.indexOf("stripe") !== -1) {
+                        colStripe = hi;
+                        break;
                     }
                 }
+            }
 
-                if (colTeam !== -1) {
-                    for (var j = 0; j < menuData.length; j++) {
-                        if (String(menuData[j][colTeam]).trim() === targetTeamCode) {
-                            var rawLogoUrl = (colLogo !== -1) ? String(menuData[j][colLogo] || "").trim() : "";
-                            var logoUrl = rawLogoUrl;
-                            if (logoUrl.indexOf('drive.google.com') !== -1) {
-                                var driveId = "";
-                                var m = logoUrl.match(/[-\w]{25,}/);
-                                if (m) driveId = m[0];
-                                if (driveId) logoUrl = "https://drive.google.com/thumbnail?id=" + driveId + "&sz=w500";
-                            }
-
-                            var isStripeEnabled = false;
-                            if (colStripe !== -1) {
-                                var stripeVal = String(menuData[j][colStripe] || "").trim().toLowerCase();
-                                // 漢数字ゼロ、白丸記号、大きな白丸、二重丸、漢字・ひらがなの「まる」を完全網羅
-                                isStripeEnabled = (stripeVal === "true" || stripeVal === "〇" || stripeVal === "○" || stripeVal === "◯" || stripeVal === "◎" || stripeVal.indexOf("true") !== -1 || stripeVal.indexOf("導入") !== -1 || stripeVal === "1" || stripeVal === "yes" || stripeVal === "on" || stripeVal.indexOf("丸") !== -1 || stripeVal.indexOf("まる") !== -1);
-                            }
-
-                            return {
-                                teamCode: targetTeamCode,
-                                logoUrl: logoUrl,
-                                themeColor: (colColor !== -1) ? String(menuData[j][colColor] || "").trim() : "#e53935",
-                                subtitleColor: (colSubColor !== -1) ? String(menuData[j][colSubColor] || "").trim() : null,
-                                calendarId: (colCal !== -1) ? String(menuData[j][colCal] || "").trim().replace(/[\s\t\n\r]/g, '') : "",
-                                enableStripe: isStripeEnabled,
-                                avgPriceLimitQty: (colAvgLimitQty !== -1) ? parseNumberSafe(menuData[j][colAvgLimitQty]) : 0,
-                                avgPricePromoPrice: (colAvgPromoPrice !== -1) ? parseNumberSafe(menuData[j][colAvgPromoPrice]) : 0,
-                                avgPriceNormalPrice: (colAvgNormalPrice !== -1) ? parseNumberSafe(menuData[j][colAvgNormalPrice]) : 0
-                            };
+            if (colTeam !== -1) {
+                for (var j = 0; j < menuData.length; j++) {
+                    if (String(menuData[j][colTeam]).trim() === targetTeamCode) {
+                        var rawLogoUrl = (colLogo !== -1) ? String(menuData[j][colLogo] || "").trim() : "";
+                        var logoUrl = rawLogoUrl;
+                        if (logoUrl.indexOf('drive.google.com') !== -1) {
+                            var driveId = "";
+                            var m = logoUrl.match(/[-\w]{25,}/);
+                            if (m) driveId = m[0];
+                            if (driveId) logoUrl = "https://drive.google.com/thumbnail?id=" + driveId + "&sz=w500";
                         }
+
+                        var isStripeEnabled = false;
+                        if (colStripe !== -1) {
+                            var stripeVal = String(menuData[j][colStripe] || "").trim().toLowerCase();
+                            isStripeEnabled = (stripeVal === "true" || stripeVal === "〇" || stripeVal === "○" || stripeVal === "◯" || stripeVal === "◎" || stripeVal.indexOf("true") !== -1 || stripeVal.indexOf("導入") !== -1 || stripeVal === "1" || stripeVal === "yes" || stripeVal === "on" || stripeVal.indexOf("丸") !== -1 || stripeVal.indexOf("まる") !== -1);
+                        }
+
+                        return {
+                            teamCode: targetTeamCode,
+                            logoUrl: logoUrl,
+                            themeColor: (colColor !== -1) ? String(menuData[j][colColor] || "").trim() : "#e53935",
+                            subtitleColor: (colSubColor !== -1) ? String(menuData[j][colSubColor] || "").trim() : null,
+                            calendarId: (colCal !== -1) ? String(menuData[j][colCal] || "").trim().replace(/[\\s\\t\\n\\r]/g, '') : "",
+                            enableStripe: isStripeEnabled,
+                            avgPriceLimitQty: (colAvgLimitQty !== -1) ? parseNumberSafe(menuData[j][colAvgLimitQty]) : 0,
+                            avgPricePromoPrice: (colAvgPromoPrice !== -1) ? parseNumberSafe(menuData[j][colAvgPromoPrice]) : 0,
+                            avgPriceNormalPrice: (colAvgNormalPrice !== -1) ? parseNumberSafe(menuData[j][colAvgNormalPrice]) : 0
+                        };
                     }
                 }
             }
@@ -1143,9 +1167,6 @@ function getUserTeamSettings(lineId, urlTeamCode) {
     return null;
 }
 
-/**
- * ユーティリティ：シートからデータをオブジェクト配列として取得
- */
 function getDataFromSheet(sheet) {
     const lastRow = sheet.getLastRow();
     const lastCol = sheet.getLastColumn();
