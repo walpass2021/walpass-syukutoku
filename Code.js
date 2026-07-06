@@ -918,10 +918,19 @@ function checkAllRichMenuStatus() {
     var colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
     var colTeam = findColIndex(headers, 'チーム記号');
     var colStatus = findColIndex(headers, 'リッチメニュー状況');
+    var colAppliedMenuId = findColIndex(headers, '適用メニューID');
 
     if (colLineId === -1 || colTeam === -1 || colStatus === -1) {
         SpreadsheetApp.getUi().alert('エラー', '必要な列が見つかりません。', SpreadsheetApp.getUi().ButtonSet.OK);
         return;
+    }
+
+    // 「適用メニューID」列が存在しない場合は、Usersシートの右端に自動でヘッダーを作成する
+    if (colAppliedMenuId === -1) {
+        var lastCol = sheet.getLastColumn();
+        sheet.getRange(1, lastCol + 1).setValue('適用メニューID');
+        headers.push('適用メニューID');
+        colAppliedMenuId = lastCol; // 新しい列インデックス(0-indexed)
     }
 
     var data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
@@ -933,35 +942,49 @@ function checkAllRichMenuStatus() {
     var statusRange = sheet.getRange(2, colStatus + 1, lastRow - 1, 1);
     var statusValues = statusRange.getValues();
     
+    var appliedMenuValues = null;
+    var appliedMenuRange = null;
+    if (colAppliedMenuId !== -1) {
+        appliedMenuRange = sheet.getRange(2, colAppliedMenuId + 1, lastRow - 1, 1);
+        appliedMenuValues = appliedMenuRange.getValues();
+    }
+    
     var updateCount = 0;
     for (var i = 0; i < data.length; i++) {
         var lineId = String(data[i][colLineId] || "").trim();
         var teamCode = String(data[i][colTeam] || "").trim();
         var currentStatusValue = String(statusValues[i][0]).trim();
+        var currentAppliedMenuId = appliedMenuValues ? String(appliedMenuValues[i][0]).trim() : "";
 
-        // 既に反映済み（✅で始まる）の場合はスキップして高速化
-        if (currentStatusValue.indexOf("✅") === 0) {
+        var menuConfig = configMap[teamCode] || null;
+        var expectedMenuId = menuConfig ? menuConfig.richMenuId : "";
+
+        // すでに最新のメニューIDが適用済みかつ「✅」で始まる表示になっている場合は、LINEサーバーへの通信をスキップして高速化
+        if (expectedMenuId && currentAppliedMenuId === expectedMenuId && currentStatusValue.indexOf("✅") === 0) {
             continue;
         }
         
         // 診断情報を生成（キャッシュを利用）
-        var menuConfig = configMap[teamCode] || null;
         var status = checkRichMenuStatusForRawData(lineId, teamCode, menuConfig);
-        
         statusValues[i][0] = status;
+
+        // 確認した結果が「✅反映済み」であれば、適用メニューID列に最新のIDを記録する
+        if (appliedMenuValues && status.indexOf("✅反映済み") !== -1) {
+            appliedMenuValues[i][0] = expectedMenuId;
+        }
         updateCount++;
     }
     
     // 高速化：一括書き込み
     statusRange.setValues(statusValues);
+    if (appliedMenuRange && appliedMenuValues) {
+        appliedMenuRange.setValues(appliedMenuValues);
+    }
+    
     SpreadsheetApp.flush();
     SpreadsheetApp.getUi().alert('確認完了', updateCount + ' 件の状況を更新しました。', SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
-
-/**
- * チーム記号に基づいて、「メニュー設定」シートからリッチメニューIDとボタンURLを取得する
- */
 function getRichMenuConfig(teamCode) {
     var map = getRichMenuConfigsMap();
     return map[teamCode] || null;
@@ -1192,7 +1215,7 @@ function ensureSheetsExist(ss) {
     const sheets = [
         { name: 'Orders', headers: ['Timestamp', 'カテゴリー', 'UserID', 'UserName', 'OrderDate', 'ProductID', 'ProductName', 'Quantity'] },
         { name: 'Products', headers: ['ProductID', 'Name', 'Price', 'Category'] },
-        { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', 'リッチメニュー状況', '請求書PDFリンク', 'Stripe顧客ID', 'カード登録状況', '当月決済ステータス'] },
+        { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', 'リッチメニュー状況', '請求書PDFリンク', 'Stripe顧客ID', 'カード登録状況', '当月決済ステータス', '適用メニューID'] },
         { name: 'DeliveryRules', headers: ['DeliveryType', 'Dates', 'MustOrderAllDays'] },
         { name: 'メニュー設定', headers: ['チーム記号', 'メニューID', 'チームロゴ画像URL', 'テーマカラー', 'リッチメニュードライブ画像ID', 'パスコード', 'ボタン1', 'ボタン2', 'ボタン3', 'ボタン4', 'ボタン5', 'ボタン6', '請求書テンプレートID', '内訳表示形式', 'カレンダーID', '請求書保存先フォルダID', 'カード決済導入', '利用規約URL', '最低注文個数', '割引対象個数', '割引後単価', 'サイクル機能非表示', '平均単価_基準数量', '平均単価_達成単価', '平均単価_通常単価', '配布リスト形式', '出力ファイル形式', '発注リスト曜日グループ', 'サブタイトル色', '当月項目1ラベル', '当月項目2ラベル'] },
         { name: 'LINE受信箱', headers: ['受信日時', '送信されたお名前', 'LINEユーザーID'] },
@@ -2138,10 +2161,19 @@ function applyRichMenusToAllUsers() {
     var colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
     var colTeamCode = findColIndex(headers, 'チーム記号');
     var colStatus = findColIndex(headers, 'リッチメニュー状況');
+    var colAppliedMenuId = findColIndex(headers, '適用メニューID');
 
     if (colLineId === -1 || colTeamCode === -1) {
         ui.alert("列定義が不足しています。");
         return;
+    }
+
+    // 「適用メニューID」列が存在しない場合は、Usersシートの右端に自動でヘッダーを作成する
+    if (colAppliedMenuId === -1) {
+        var lastCol = usersSheet.getLastColumn();
+        usersSheet.getRange(1, lastCol + 1).setValue('適用メニューID');
+        headers.push('適用メニューID');
+        colAppliedMenuId = lastCol; // 新しい列インデックス(0-indexed)
     }
 
     // 高速化：設定を一括取得
@@ -2151,21 +2183,31 @@ function applyRichMenusToAllUsers() {
     var statusRange = usersSheet.getRange(2, colStatus + 1, lastRow - 1, 1);
     var statusValues = statusRange.getValues();
 
+    var appliedMenuValues = null;
+    var appliedMenuRange = null;
+    if (colAppliedMenuId !== -1) {
+        appliedMenuRange = usersSheet.getRange(2, colAppliedMenuId + 1, lastRow - 1, 1);
+        appliedMenuValues = appliedMenuRange.getValues();
+    }
+
     var count = 0;
     for (var i = 0; i < data.length; i++) {
         var lineId = String(data[i][colLineId] || "").trim();
         var teamCode = String(data[i][colTeamCode] || "").trim();
         var currentStatusValue = String(statusValues[i][0]).trim();
+        var currentAppliedMenuId = appliedMenuValues ? String(appliedMenuValues[i][0]).trim() : "";
 
-        // 既に反映済み（✅で始まる）の場合はスキップ
-        if (currentStatusValue.indexOf("✅") === 0) {
+        var menuConfig = configMap[teamCode] || null;
+        var expectedMenuId = menuConfig ? menuConfig.richMenuId : "";
+
+        // すでに最新 of メニューIDが適用済みかつ「✅」で始まる表示になっている場合は、適用処理をスキップして高速化
+        if (expectedMenuId && currentAppliedMenuId === expectedMenuId && currentStatusValue.indexOf("✅") === 0) {
             continue;
         }
 
         var currentStatus = "";
 
         if (lineId && teamCode) {
-            var menuConfig = configMap[teamCode] || null;
             if (menuConfig && menuConfig.richMenuId) {
                 var ids = lineId.replace(/，/g, ",").split(',').map(function(s) { 
                     return String(s).replace(/[\s\t\n\r　\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '').trim(); 
@@ -2187,6 +2229,9 @@ function applyRichMenusToAllUsers() {
                 
                 if (allSuccess) {
                     currentStatus = "✅反映済み";
+                    if (appliedMenuValues) {
+                        appliedMenuValues[i][0] = menuConfig.richMenuId;
+                    }
                 } else {
                     currentStatus = "⚠️一部失敗 (" + pushDetails.join("/") + ")";
                 }
@@ -2203,6 +2248,10 @@ function applyRichMenusToAllUsers() {
     
     // 高速化：一括書き込み
     statusRange.setValues(statusValues);
+    if (appliedMenuRange && appliedMenuValues) {
+        appliedMenuRange.setValues(appliedMenuValues);
+    }
+    
     SpreadsheetApp.flush();
     ui.alert("反映処理が終了しました", count + "枚のメニュー切替に成功しました。", ui.ButtonSet.OK);
 }
