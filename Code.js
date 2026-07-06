@@ -1176,7 +1176,7 @@ function getUserTeamSettings(lineId, urlTeamCode, cachedUsers, cachedMenuData, c
                             logoUrl: logoUrl,
                             themeColor: (colColor !== -1) ? String(menuData[j][colColor] || "").trim() : "#e53935",
                             subtitleColor: (colSubColor !== -1) ? String(menuData[j][colSubColor] || "").trim() : null,
-                            calendarId: (colCal !== -1) ? String(menuData[j][colCal] || "").trim().replace(/[\\s\\t\\n\\r]/g, '') : "",
+                            calendarId: (colCal !== -1) ? String(menuData[j][colCal] || "").replace(/[\s\t\n\r　\u200B-\u200D\uFEFF]/g, '').trim() : "",
                             enableStripe: isStripeEnabled,
                             avgPriceLimitQty: (colAvgLimitQty !== -1) ? parseNumberSafe(menuData[j][colAvgLimitQty]) : 0,
                             avgPricePromoPrice: (colAvgPromoPrice !== -1) ? parseNumberSafe(menuData[j][colAvgPromoPrice]) : 0,
@@ -2316,7 +2316,7 @@ function getCalendarEvents(calendarId) {
     try {
         if (!calendarId) return [];
         var cal = CalendarApp.getCalendarById(calendarId);
-        if (!cal) return { error: "Not found" };
+        if (!cal) return { error: "Not found (ID: [" + calendarId + "])" };
         var now = new Date();
         var events = cal.getEvents(new Date(now.getFullYear(), now.getMonth()-1, 1), new Date(now.getFullYear(), now.getMonth()+2, 0));
         return events.map(function(e) {
