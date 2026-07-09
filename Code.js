@@ -1142,6 +1142,7 @@ function getUserTeamSettings(lineId, urlTeamCode, cachedUsers, cachedMenuData, c
             const colAvgLimitQty = findColIndex(headers, '平均単価_基準数量');
             const colAvgPromoPrice = findColIndex(headers, '平均単価_達成単価');
             const colAvgNormalPrice = findColIndex(headers, '平均単価_通常単価');
+            const colMinOrder = findColIndex(headers, '最低注文個数');
             if (colStripe === -1) colStripe = findColIndex(headers, 'カード決済');
             if (colStripe === -1) {
                 for (var hi = 0; hi < headers.length; hi++) {
@@ -1178,6 +1179,7 @@ function getUserTeamSettings(lineId, urlTeamCode, cachedUsers, cachedMenuData, c
                             subtitleColor: (colSubColor !== -1) ? String(menuData[j][colSubColor] || "").trim() : null,
                             calendarId: (colCal !== -1) ? String(menuData[j][colCal] || "").replace(/[\s\t\n\r　\u200B-\u200D\uFEFF]/g, '').trim() : "",
                             enableStripe: isStripeEnabled,
+                            minOrderCount: (colMinOrder !== -1) ? parseNumberSafe(menuData[j][colMinOrder]) : 0,
                             avgPriceLimitQty: (colAvgLimitQty !== -1) ? parseNumberSafe(menuData[j][colAvgLimitQty]) : 0,
                             avgPricePromoPrice: (colAvgPromoPrice !== -1) ? parseNumberSafe(menuData[j][colAvgPromoPrice]) : 0,
                             avgPriceNormalPrice: (colAvgNormalPrice !== -1) ? parseNumberSafe(menuData[j][colAvgNormalPrice]) : 0
