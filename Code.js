@@ -1713,36 +1713,45 @@ function generateInvoicePdfs() {
             // --- カード決済者と銀行振込者による口座情報の自動出し分け ---
             var isCardUser = (custId && custId.indexOf("cus_") === 0);
             if (isCardUser) {
-                // カード決済者の場合：お支払い方法を上書きし、銀行口座エリアを丸ごと消去する
+                // 1. 上部挨拶文を置換（辻褄合わせ）
+                body.replaceText("ご入金お手続きくださいますようお願い申し上げます", "ご登録のカードより自動で決済されますので、内容をご確認いただけますようお願い申し上げます");
+                
+                // 2. お支払い方法を置換
                 body.replaceText("銀行お振込み", "クレジットカード自動決済（ご登録のカードより自動で引き落とされます。お振込は不要です）");
                 
-                // {BankStart} から {BankEnd} までの要素（段落・表などすべて）を一括削除する
-                var startElement = body.findText("{BankStart}");
-                var endElement = body.findText("{BankEnd}");
-                
-                if (startElement && endElement) {
-                    var startChild = startElement.getElement();
-                    while (startChild.getParent() && startChild.getParent().getType() !== DocumentApp.ElementType.BODY_SECTION) {
-                        startChild = startChild.getParent();
+                // 3. {BankNotice} が含まれる案内文段落を消去
+                var noticeEl = body.findText("{BankNotice}");
+                if (noticeEl) {
+                    var noticeParagraph = noticeEl.getElement().getParent();
+                    while (noticeParagraph && noticeParagraph.getType() !== DocumentApp.ElementType.PARAGRAPH) {
+                        noticeParagraph = noticeParagraph.getParent();
                     }
-                    var endChild = endElement.getElement();
-                    while (endChild.getParent() && endChild.getParent().getType() !== DocumentApp.ElementType.BODY_SECTION) {
-                        endChild = endChild.getParent();
+                    if (noticeParagraph) noticeParagraph.removeFromParent();
+                }
+
+                // 4. {BankTable} が含まれる口座の表（テーブル）を消去
+                var tableEl = body.findText("{BankTable}");
+                if (tableEl) {
+                    var targetTable = tableEl.getElement().getParent();
+                    while (targetTable && targetTable.getType() !== DocumentApp.ElementType.TABLE) {
+                        targetTable = targetTable.getParent();
                     }
-                    
-                    var startIdx = body.getChildIndex(startChild);
-                    var endIdx = body.getChildIndex(endChild);
-                    
-                    if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
-                        // 後ろから順番に削除（要素のズレ防止）
-                        for (var d = endIdx; d >= startIdx; d--) {
-                            body.removeChild(body.getChild(d));
-                        }
+                    if (targetTable) targetTable.removeFromParent();
+                }
+
+                // 5. {BankEnd} が含まれる振込名指定段落を消去
+                var endEl = body.findText("{BankEnd}");
+                if (endEl) {
+                    var endParagraph = endEl.getElement().getParent();
+                    while (endParagraph && endParagraph.getType() !== DocumentApp.ElementType.PARAGRAPH) {
+                        endParagraph = endParagraph.getParent();
                     }
+                    if (endParagraph) endParagraph.removeFromParent();
                 }
             } else {
-                // 銀行振込者の場合：マーカー文字だけを綺麗に消去する
-                body.replaceText("{BankStart}", "");
+                // 銀行振込者の場合：挨拶文はそのままで、目印の文字だけを綺麗に消去する
+                body.replaceText("{BankNotice}", "");
+                body.replaceText("{BankTable}", "");
                 body.replaceText("{BankEnd}", "");
             }
 
