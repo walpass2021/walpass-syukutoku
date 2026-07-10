@@ -1788,15 +1788,29 @@ function sendMonthlyBilling() {
  * 送信予約用（自動実行トリガーから呼ばれる）
  */
 function autoSendMonthlyBilling() {
-    executeBillingSend(true);
+    var props = PropertiesService.getScriptProperties();
+    var team = props.getProperty('SCHEDULED_SEND_TEAM') || "";
+    
+    console.log('[LINE請求予約実行] 自動送信を開始します。対象チーム: ' + (team || '全チーム'));
+    
+    executeBillingSend(true, team);
+    
+    // 実行後のクリーンアップ（予約プロパティの消去）
+    props.deleteProperty('SCHEDULED_SEND_TIME');
+    props.deleteProperty('SCHEDULED_SEND_TEAM');
 }
 
 /**
  * 請求案内送信のコアロジック
  */
-function executeBillingSend(isAuto) {
+function executeBillingSend(isAuto, targetTeamInput) {
     var ui = isAuto ? null : SpreadsheetApp.getUi();
     var targetTeams = [];
+
+    // 自動実行時（引数にチーム指定がある場合）の処理
+    if (isAuto && targetTeamInput) {
+        targetTeams = targetTeamInput.split(',').map(function(s) { return s.trim(); }).filter(function(s) { return s !== ""; });
+    }
 
     // 手動実行の場合、送信対象チームの入力を求める
     if (!isAuto) {
@@ -2047,6 +2061,7 @@ function executeBillingSend(isAuto) {
     if (isAuto) {
         console.log(sendCount + "件送信しました（自動配信）。");
         PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TIME');
+    PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TEAM');
     } else {
         ui.alert(sendCount + "件送信しました。");
     }
@@ -2057,9 +2072,18 @@ function executeBillingSend(isAuto) {
  */
 function scheduleBilling() {
     var ui = SpreadsheetApp.getUi();
+    
+    // 1. チーム記号の入力を促すプロンプトを追加
+    var teamPrompt = ui.prompt('送信予約 - チーム選択', 
+        '送信予約をセットするチーム記号（A や B など）を入力してください。\n空欄のまま「OK」を押すと、全チームを対象にします。', 
+        ui.ButtonSet.OK_CANCEL);
+    if (teamPrompt.getSelectedButton() !== ui.Button.OK) return;
+    var team = teamPrompt.getResponseText().trim();
+
     var scheduledTime = PropertiesService.getScriptProperties().getProperty('SCHEDULED_SEND_TIME');
     var currentInfo = scheduledTime ? "\n\n現在 【" + scheduledTime + "】 に予約されています。" : "";
     
+    // 2. 配信日時の入力
     var response = ui.prompt('送信予約をセット', '配信したい日時を入力してください（形式: MM/DD HH:mm）\n例: 05/06 09:00' + currentInfo, ui.ButtonSet.OK_CANCEL);
     if (response.getSelectedButton() !== ui.Button.OK) return;
     
@@ -2092,9 +2116,15 @@ function scheduleBilling() {
         .create();
     
     var timeStr = Utilities.formatDate(targetDate, "Asia/Tokyo", "yyyy/MM/dd HH:mm");
-    PropertiesService.getScriptProperties().setProperty('SCHEDULED_SEND_TIME', timeStr);
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty('SCHEDULED_SEND_TIME', timeStr);
+    props.setProperty('SCHEDULED_SEND_TEAM', team); // チーム設定を保存
     
-    ui.alert('予約完了', timeStr + ' に送信予約をセットしました。\n※実行前に【2】PDF作成を忘れずに完了させてください。', ui.ButtonSet.OK);
+    var targetMsg = team ? '【チーム: ' + team + '】' : '【全チーム対象】';
+    ui.alert('予約完了', 
+        timeStr + ' に送信予約をセットしました。\n' +
+        '■ 対象: ' + targetMsg + '\n\n' +
+        '※ 実行前に【2】PDF作成を忘れずに完了させてください。', ui.ButtonSet.OK);
 }
 
 /**
@@ -2110,6 +2140,7 @@ function cancelSchedule(isSilent) {
         }
     }
     PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TIME');
+    PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TEAM');
     
     if (!isSilent) {
         var ui = SpreadsheetApp.getUi();
