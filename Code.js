@@ -1338,6 +1338,8 @@ function onOpen() {
         .addItem('【5】送信予約を取消す', 'cancelSchedule')
         .addSeparator()
         .addItem('【6】Stripeで一括カード決済を実行', 'executeStripeBatchPayments')
+        .addItem('【6-2】一括カード決済の予約をセットする', 'scheduleStripePayments')
+        .addItem('【6-3】一括カード決済の予約を取消す', 'cancelScheduledStripePayments')
         .addSeparator()
         .addItem('リッチメニュー状況を一括確認', 'checkAllRichMenuStatus')
         .addItem('最新のリッチメニューを全員に反映', 'applyRichMenusToAllUsers')
@@ -2601,12 +2603,29 @@ function confirmStripePaymentSuccess(sessionId) {
 /**
  * 管理者メニューから実行：月末の一括カード決済処理（二段構えリカバリー設計）
  */
-function executeStripeBatchPayments() {
+function executeStripeBatchPayments(targetTeam) {
     var ui = SpreadsheetApp.getUi();
-    var response = ui.alert('【一括カード決済実行】', 
-        'Usersシートの「請求金額」が0円より大きく、かつStripe顧客IDが存在する全ユーザーに対して決済を実行します。\nよろしいですか？', 
-        ui.ButtonSet.YES_NO);
-    if (response !== ui.Button.YES) return;
+    
+    // 引数としてチーム記号が指定されていない（手動実行）場合は、プロンプトで入力させる
+    var filterTeam = targetTeam;
+    if (filterTeam === undefined || filterTeam === null) {
+        var teamPrompt = ui.prompt('一括カード決済の実行', 
+            '決済を実行するチーム記号（A や B など）を入力してください。\n空欄のまま「OK」を押すと、全チームを対象に決済を実行します。', 
+            ui.ButtonSet.OK_CANCEL);
+        if (teamPrompt.getSelectedButton() !== ui.Button.OK) return;
+        filterTeam = teamPrompt.getResponseText().trim();
+    }
+
+    var confirmMsg = 'Usersシートの「請求金額」が0円より大きく、かつStripe顧客IDが存在する全ユーザーに対して決済を実行します。\\nよろしいですか？';
+    if (filterTeam) {
+        confirmMsg = '【チーム絞り込み: ' + filterTeam + '】\\n上記チームの対象ユーザーに対して一括カード決済を実行します。よろしいですか？';
+    }
+
+    // 予約（バックグラウンド）実行時はUI確認ダイアログを出さずにスキップする
+    if (targetTeam === undefined || targetTeam === null) {
+        var response = ui.alert('【一括カード決済実行】', confirmMsg, ui.ButtonSet.YES_NO);
+        if (response !== ui.Button.YES) return;
+    }
 
     var apiKey = getStripeApiKey();
     if (!apiKey) {
@@ -2638,6 +2657,7 @@ function executeStripeBatchPayments() {
     var colCustId = findColIndex(headers, 'Stripe顧客ID');
     var colCardStatus = findColIndex(headers, 'カード登録状況');
     var colPayStatus = findColIndex(headers, '当月決済ステータス');
+    var colTeamCode = findColIndex(headers, 'チーム記号');
 
     if (colBill === -1 || colCustId === -1 || colPayStatus === -1) {
         ui.alert('エラー', 'Stripe顧客IDまたは請求金額の列が見つかりません。列定義を確認してください。', ui.ButtonSet.OK);
@@ -2661,6 +2681,12 @@ function executeStripeBatchPayments() {
         var custId = String(data[i][colCustId] || "").trim();
         var cardStatus = colCardStatus !== -1 ? String(data[i][colCardStatus] || "").trim() : "";
         var currentPayStatus = String(payStatusValues[i][0]).trim();
+        var teamCode = colTeamCode !== -1 ? String(data[i][colTeamCode] || "").trim() : "";
+
+        // チーム記号での絞り込みが指定されている場合、一致しないチームはスキップ
+        if (filterTeam && teamCode !== filterTeam) {
+            continue;
+        }
 
         // ★各項目の自動合算処理
         var billPan = Number(data[i][colBill]) || 0;
@@ -3893,4 +3919,116 @@ function getColLetter(colNum) {
     colNum = (colNum - temp - 1) / 26;
   }
   return letter;
+}
+
+
+/**
+ * 一括カード決済の予約（タイマー実行）をセットする
+ */
+function scheduleStripePayments() {
+    var ui = SpreadsheetApp.getUi();
+    
+    // 1. チーム記号の入力
+    var teamPrompt = ui.prompt('カード決済予約 - チーム選択', 
+        '決済予約をセットするチーム記号（A や B など）を入力してください。\n空欄のまま「OK」を押すと、全チームを対象にします。', 
+        ui.ButtonSet.OK_CANCEL);
+    if (teamPrompt.getSelectedButton() !== ui.Button.OK) return;
+    var team = teamPrompt.getResponseText().trim();
+
+    // 2. 実行日時の入力 (デフォルトで翌朝9:00を提示)
+    var tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    var defaultTimeStr = tomorrow.getFullYear() + "/" + 
+                         ("0" + (tomorrow.getMonth() + 1)).slice(-2) + "/" + 
+                         ("0" + tomorrow.getDate()).slice(-2) + " 09:00";
+
+    var timePrompt = ui.prompt('カード決済予約 - 実行時間', 
+        '決済を自動実行する日時を以下の形式で入力してください。\n例: ' + defaultTimeStr, 
+        ui.ButtonSet.OK_CANCEL);
+    if (timePrompt.getSelectedButton() !== ui.Button.OK) return;
+    var timeStr = timePrompt.getResponseText().trim();
+
+    // 日時文字列のバリデーション
+    var targetDate = new Date(timeStr);
+    if (isNaN(targetDate.getTime())) {
+        ui.alert('エラー', '日時の形式が正しくありません。入力例の形式で再設定してください。', ui.ButtonSet.OK);
+        return;
+    }
+
+    if (targetDate <= new Date()) {
+        ui.alert('エラー', '予約日時は現在時刻より未来の時間を設定してください。', ui.ButtonSet.OK);
+        return;
+    }
+
+    // 既存の予約トリガーを一旦削除（重複防止）
+    cancelScheduledStripePayments(true);
+
+    // スクリプトプロパティに設定を保存
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty('STRIPE_SCHED_TEAM', team);
+    props.setProperty('STRIPE_SCHED_TIME', timeStr);
+
+    // タイムベースのワンショットトリガーを作成
+    var trigger = ScriptApp.newTrigger('runScheduledStripePayments')
+        .timeBased()
+        .at(targetDate)
+        .create();
+
+    props.setProperty('STRIPE_SCHED_TRIGGER_ID', trigger.getUniqueId());
+
+    var targetMsg = team ? '【チーム: ' + team + '】' : '【全チーム対象】';
+    ui.alert('予約完了', 
+        '一括カード決済の自動実行をセットしました。\n\n' +
+        '■ 実行日時: ' + timeStr + '\n' +
+        '■ 決済対象: ' + targetMsg + '\n\n' +
+        '※ 指定の時間になると、バックグラウンドで自動的に引き落としとLINE通知が実行されます。', 
+        ui.ButtonSet.OK);
+}
+
+/**
+ * 予約時間になるとシステムから自動起動される関数
+ */
+function runScheduledStripePayments() {
+    var props = PropertiesService.getScriptProperties();
+    var team = props.getProperty('STRIPE_SCHED_TEAM'); // 保存したチームを取得 (空の可能性あり)
+    
+    console.log('[Stripe予約実行] 自動決済を開始します。対象チーム: ' + (team || '全チーム'));
+
+    try {
+        // Stripe一括決済をバックグラウンド実行（引数を渡してUI警告をスキップ）
+        executeStripeBatchPayments(team || "");
+        console.log('[Stripe予約実行] 自動決済が正常に終了しました。');
+    } catch (e) {
+        console.error('[Stripe予約実行] エラーが発生しました: ' + e.toString());
+    } finally {
+        // 実行後のトリガーおよび設定のクリーンアップ
+        cancelScheduledStripePayments(true);
+    }
+}
+
+/**
+ * セットされている一括カード決済の予約を取り消す
+ */
+function cancelScheduledStripePayments(isSilent) {
+    var props = PropertiesService.getScriptProperties();
+    var triggerId = props.getProperty('STRIPE_SCHED_TRIGGER_ID');
+    
+    if (triggerId) {
+        var triggers = ScriptApp.getProjectTriggers();
+        for (var i = 0; i < triggers.length; i++) {
+            if (triggers[i].getUniqueId() === triggerId) {
+                ScriptApp.deleteTrigger(triggers[i]);
+                break;
+            }
+        }
+    }
+
+    // 関連プロパティをクリア
+    props.deleteProperty('STRIPE_SCHED_TEAM');
+    props.deleteProperty('STRIPE_SCHED_TIME');
+    props.deleteProperty('STRIPE_SCHED_TRIGGER_ID');
+
+    if (!isSilent) {
+        SpreadsheetApp.getUi().alert('予約取消完了', 'セットされていたカード決済の自動実行予約を取り消しました。', SpreadsheetApp.getUi().ButtonSet.OK);
+    }
 }
