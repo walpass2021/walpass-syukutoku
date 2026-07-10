@@ -1346,6 +1346,8 @@ function onOpen() {
         .addSeparator()
         .addItem('【7】パン配布リストPDFを作成', 'showDistributionDialog')
         .addItem('【8】パン発注リスト作成', 'showOrderAggregationDialog')
+        .addSeparator()
+        .addItem('【9】個別お知らせメッセージを送信', 'sendFreeMessage')
         .addToUi();
 }
 
@@ -4127,4 +4129,174 @@ function cancelScheduledStripePayments(isSilent) {
     if (!isSilent) {
         SpreadsheetApp.getUi().alert('予約取消完了', 'セットされていたカード決済の自動実行予約を取り消しました。', SpreadsheetApp.getUi().ButtonSet.OK);
     }
+}
+
+
+/**
+ * 【9】個別お知らせメッセージを送信（メッセージテンプレートの「FREE」を自動読込）
+ */
+function sendFreeMessage() {
+    var ui = SpreadsheetApp.getUi();
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    
+    // 1. Usersシートから送信対象者を抽出
+    var usersSheet = spreadsheet.getSheetByName("Users");
+    if (!usersSheet) {
+        ui.alert('エラー', 'Usersシートが見つかりません。', ui.ButtonSet.OK);
+        return;
+    }
+    
+    var lastRow = usersSheet.getLastRow();
+    if (lastRow < 2) {
+        ui.alert('データがありません。');
+        return;
+    }
+    
+    var maxCol = usersSheet.getLastColumn();
+    var headers = usersSheet.getRange(1, 1, 1, maxCol).getValues()[0];
+    var data = usersSheet.getRange(2, 1, lastRow - 1, maxCol).getValues();
+    
+    var colLineId = findColIndex(headers, 'LINE_ID');
+    if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
+    var colName = findColIndex(headers, 'Name');
+    var colTeamCode = findColIndex(headers, 'チーム記号');
+    var colTeamName = findColIndex(headers, 'チーム名');
+    var colPeriod = findColIndex(headers, '時期');
+    
+    // 「個別送信対象」列を探す（U列付近）
+    var colSelect = findColIndex(headers, '個別送信対象');
+    if (colSelect === -1) {
+        ui.alert('エラー', 'Usersシートに「個別送信対象」列が見つかりません。列名を確認してください。', ui.ButtonSet.OK);
+        return;
+    }
+    
+    // チェックが入っているユーザーを抽出
+    var targets = [];
+    for (var i = 0; i < data.length; i++) {
+        var isChecked = data[i][colSelect];
+        // TRUE またはチェックボックスのチェックが入っている状態
+        if (isChecked === true || isChecked === "TRUE" || isChecked === "✅") {
+            targets.push({
+                rowIdx: i + 2, // スプレッドシート上の行番号 (1-indexed, ヘッダー除外で+2)
+                lineId: String(data[i][colLineId] || "").trim(),
+                name: String(data[i][colName] || "").trim(),
+                teamCode: String(data[i][colTeamCode] || "").trim(),
+                teamName: String(data[i][colTeamName] || "").trim(),
+                period: String(data[i][colPeriod] || "").trim()
+            });
+        }
+    }
+    
+    if (targets.length === 0) {
+        ui.alert('通知', '送信対象者がいません。Usersシートの「個別送信対象」列にチェックを入れてから実行してください。', ui.ButtonSet.OK);
+        return;
+    }
+    
+    // 2. メッセージテンプレートシートから「FREE」の文章を取得
+    var templateSheet = spreadsheet.getSheetByName("メッセージテンプレート");
+    var freeMessageTemplate = "";
+    if (templateSheet) {
+        var tData = templateSheet.getDataRange().getValues();
+        var tHeaders = tData[0];
+        var colTCode = findColIndex(tHeaders, 'チーム記号');
+        var colMsg = findColIndex(tHeaders, '案内メッセージ');
+        
+        if (colTCode !== -1 && colMsg !== -1) {
+            for (var j = 1; j < tData.length; j++) {
+                var code = String(tData[j][colTCode] || "").trim().toUpperCase();
+                if (code === "FREE") {
+                    freeMessageTemplate = String(tData[j][colMsg] || "").trim();
+                    break;
+                }
+            }
+        }
+    }
+    
+    var messageToSend = "";
+    // FREEテンプレートがある場合、確認画面を表示
+    if (freeMessageTemplate) {
+        var confirmMsg = '「メッセージテンプレート」の【FREE】に登録されている以下の文章を、チェックが入っている ' + targets.length + ' 名に送信します。よろしいですか？\n\n' +
+                         '--------------------------------------------------\n' +
+                         freeMessageTemplate + '\n' +
+                         '--------------------------------------------------';
+        var response = ui.alert('送信メッセージの確認', confirmMsg, ui.ButtonSet.YES_NO);
+        if (response !== ui.Button.YES) return;
+        messageToSend = freeMessageTemplate;
+    } else {
+        // FREEテンプレートがない場合は、その場で手入力を求める (フォールバック)
+        var promptRes = ui.prompt('お知らせメッセージ送信（FREE未設定）', 
+            'メッセージテンプレートの【FREE】が空欄です。代わりに送信したいメッセージ内容を以下に入力してください。', 
+            ui.ButtonSet.OK_CANCEL);
+        if (promptRes.getSelectedButton() !== ui.Button.OK) return;
+        messageToSend = promptRes.getResponseText().trim();
+    }
+    
+    if (!messageToSend) {
+        ui.alert('エラー', '送信するメッセージが空欄のため、処理を中止しました。', ui.ButtonSet.OK);
+        return;
+    }
+    
+    // LINEのチャンネルアクセストークン取得
+    var channelToken = PropertiesService.getScriptProperties().getProperty('CHANNEL_ACCESS_TOKEN');
+    if (!channelToken) {
+        ui.alert('エラー', 'チャンネルアクセストークンが設定されていません。', ui.ButtonSet.OK);
+        return;
+    }
+    
+    // 3. メッセージ送信処理
+    var sendCount = 0;
+    var errorCount = 0;
+    var pushUrl = "https://api.line.me/v2/bot/message/push";
+    
+    for (var k = 0; k < targets.length; k++) {
+        var target = targets[k];
+        if (!target.lineId || target.lineId.indexOf("U") !== 0) {
+            errorCount++;
+            continue;
+        }
+        
+        // 個人に合わせたプレースホルダー置換
+        var periodStr = target.period;
+        if (periodStr && !periodStr.endsWith("分") && !periodStr.endsWith("月分")) {
+            periodStr = periodStr + "月分";
+        }
+        var customizedText = messageToSend
+            .replace(/{Name}/g, target.name)
+            .replace(/{TeamName}/g, target.teamName)
+            .replace(/{Period}/g, periodStr || "当月分")
+            .replace(/{PeriodStr}/g, periodStr || "当月分");
+            
+        var payload = {
+            to: target.lineId,
+            messages: [{
+                type: "text",
+                text: customizedText
+            }]
+        };
+        
+        var options = {
+            method: "post",
+            headers: { "Authorization": "Bearer " + channelToken },
+            contentType: "application/json",
+            payload: JSON.stringify(payload),
+            muteHttpExceptions: true
+        };
+        
+        var res = UrlFetchApp.fetch(pushUrl, options);
+        if (res.getResponseCode() === 200) {
+            sendCount++;
+            // 送信完了後、シートのチェックボックスをクリア (false) する
+            usersSheet.getRange(target.rowIdx, colSelect + 1).setValue(false);
+        } else {
+            errorCount++;
+            console.error("LINE送信失敗 (行 " + target.rowIdx + "): " + res.getContentText());
+        }
+        Utilities.sleep(100); // 連続送信用の短い待機
+    }
+    
+    var resultMsg = sendCount + " 件のメッセージ送信が完了しました！";
+    if (errorCount > 0) {
+        resultMsg += "\n（内、" + errorCount + " 件は宛先不明などの原因で送信できませんでした）";
+    }
+    ui.alert('送信完了', resultMsg, ui.ButtonSet.OK);
 }
