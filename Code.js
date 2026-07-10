@@ -1580,6 +1580,7 @@ function generateInvoicePdfs() {
     var colTeamName = findColIndex(headers, 'チーム名');
     var colSent = findColIndex(headers, '請求書送信済');
     var colPdfLink = findColIndex(headers, '請求書PDFリンク');
+    var colCustId = findColIndex(headers, 'Stripe顧客ID');
 
     if (colTeamCode === -1) {
         ui.alert('エラー', '「チーム記号」列が見つかりません。', ui.ButtonSet.OK);
@@ -1627,6 +1628,7 @@ function generateInvoicePdfs() {
     var createCount = 0;
     for (var i = 0; i < data.length; i++) {
         var teamCode = String(data[i][colTeamCode] || "").trim();
+        var custId = (colCustId !== -1) ? String(data[i][colCustId] || "").trim() : "";
         
         // チーム絞り込み判定 (大文字小文字無視)
         if (targetTeams.length > 0 && targetTeams.indexOf(teamCode.toUpperCase()) === -1) {
@@ -1707,6 +1709,43 @@ function generateInvoicePdfs() {
             body.replaceText("{Date}", dateStr);
             body.replaceText("{Deadline}", deadlineStr);
             body.replaceText("{Breakdown}", breakdownStr);
+
+            // --- カード決済者と銀行振込者による口座情報の自動出し分け ---
+            var isCardUser = (custId && custId.indexOf("cus_") === 0);
+            if (isCardUser) {
+                // カード決済者の場合：お支払い方法を上書きし、銀行口座エリアを丸ごと消去する
+                body.replaceText("銀行お振込み", "クレジットカード自動決済（ご登録のカードより自動で引き落とされます。お振込は不要です）");
+                
+                // {BankStart} から {BankEnd} までの要素（段落・表などすべて）を一括削除する
+                var startElement = body.findText("{BankStart}");
+                var endElement = body.findText("{BankEnd}");
+                
+                if (startElement && endElement) {
+                    var startChild = startElement.getElement();
+                    while (startChild.getParent() && startChild.getParent().getType() !== DocumentApp.ElementType.BODY_SECTION) {
+                        startChild = startChild.getParent();
+                    }
+                    var endChild = endElement.getElement();
+                    while (endChild.getParent() && endChild.getParent().getType() !== DocumentApp.ElementType.BODY_SECTION) {
+                        endChild = endChild.getParent();
+                    }
+                    
+                    var startIdx = body.getChildIndex(startChild);
+                    var endIdx = body.getChildIndex(endChild);
+                    
+                    if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
+                        // 後ろから順番に削除（要素のズレ防止）
+                        for (var d = endIdx; d >= startIdx; d--) {
+                            body.removeChild(body.getChild(d));
+                        }
+                    }
+                }
+            } else {
+                // 銀行振込者の場合：マーカー文字だけを綺麗に消去する
+                body.replaceText("{BankStart}", "");
+                body.replaceText("{BankEnd}", "");
+            }
+
             tempDoc.saveAndClose();
 
             var pdfFile = folder.createFile(tempFile.getAs('application/pdf'));
@@ -1775,6 +1814,7 @@ function executeBillingSend(isAuto) {
     var colTeamName = findColIndex(headers, 'チーム名');
     var colSent = findColIndex(headers, '請求書送信済');
     var colPdfLink = findColIndex(headers, '請求書PDFリンク');
+    var colCustId = findColIndex(headers, 'Stripe顧客ID');
 
     if (colTeamCode === -1) {
         if (!isAuto) ui.alert('エラー', '「チーム記号」列が見つかりません。', ui.ButtonSet.OK);
