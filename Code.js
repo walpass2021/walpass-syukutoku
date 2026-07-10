@@ -1581,6 +1581,8 @@ function generateInvoicePdfs() {
     var colSent = findColIndex(headers, '請求書送信済');
     var colPdfLink = findColIndex(headers, '請求書PDFリンク');
     var colCustId = findColIndex(headers, 'Stripe顧客ID');
+    var colCardStatus = findColIndex(headers, 'カード登録状況');
+    var colCardStatus = findColIndex(headers, 'カード登録状況');
 
     if (colTeamCode === -1) {
         ui.alert('エラー', '「チーム記号」列が見つかりません。', ui.ButtonSet.OK);
@@ -1629,6 +1631,7 @@ function generateInvoicePdfs() {
     for (var i = 0; i < data.length; i++) {
         var teamCode = String(data[i][colTeamCode] || "").trim();
         var custId = (colCustId !== -1) ? String(data[i][colCustId] || "").trim() : "";
+        var cardStatus = (colCardStatus !== -1) ? String(data[i][colCardStatus] || "").trim() : "";
         
         // チーム絞り込み判定 (大文字小文字無視)
         if (targetTeams.length > 0 && targetTeams.indexOf(teamCode.toUpperCase()) === -1) {
@@ -1711,9 +1714,9 @@ function generateInvoicePdfs() {
             body.replaceText("{Breakdown}", breakdownStr);
 
             // --- カード決済者と銀行振込者による口座情報の自動出し分け ---
-            var isCardUser = (custId && custId.indexOf("cus_") === 0);
+            var isCardUser = (custId && custId.indexOf("cus_") === 0 && cardStatus === "✅ 登録済み");
             if (isCardUser) {
-                // 1. 上部挨拶文を置換（辻褄合わせ）
+                // 1. 上部挨拶文を置換（辻ざ合わせ）
                 body.replaceText("ご入金お手続きくださいますようお願い申し上げます", "ご登録のカードより自動で決済されますので、内容をご確認いただけますようお願い申し上げます");
                 
                 // 2. お支払い方法を置換
@@ -1749,7 +1752,12 @@ function generateInvoicePdfs() {
                     if (endParagraph) endParagraph.removeFromParent();
                 }
             } else {
-                // 銀行振込者の場合：挨拶文はそのままで、目印の文字だけを綺麗に消去する
+                // 銀行振込者（未登録・URL発行済も含む）の場合
+                if (cardStatus && cardStatus.indexOf("登録済み") === -1 && (cardStatus.indexOf("URL") !== -1 || cardStatus.indexOf("未") !== -1)) {
+                    body.replaceText("銀行お振込み", "銀行お振込み\n(⚠️クレジットカードのご登録手続きが未完了(URL発行の段階)のため、今回は自動引き落としされません。お手数ですがお振込みをお願いいたします。\n※お早めにカードのご登録完了をお願いいたします)");
+                }
+                
+                // 目印の文字だけを綺麗に消去する
                 body.replaceText("{BankNotice}", "");
                 body.replaceText("{BankTable}", "");
                 body.replaceText("{BankEnd}", "");
@@ -1824,6 +1832,8 @@ function executeBillingSend(isAuto) {
     var colSent = findColIndex(headers, '請求書送信済');
     var colPdfLink = findColIndex(headers, '請求書PDFリンク');
     var colCustId = findColIndex(headers, 'Stripe顧客ID');
+    var colCardStatus = findColIndex(headers, 'カード登録状況');
+    var colCardStatus = findColIndex(headers, 'カード登録状況');
 
     if (colTeamCode === -1) {
         if (!isAuto) ui.alert('エラー', '「チーム記号」列が見つかりません。', ui.ButtonSet.OK);
@@ -1978,6 +1988,12 @@ function executeBillingSend(isAuto) {
                 .replace(/{TeamName}/g, teamName)
                 .replace(/{PeriodStr}/g, periodStr)
                 .replace(/{Period}/g, periodStr);
+
+            // クレジットカード未登録者への注意喚起メッセージ自動挿入
+            var cardStatus = colCardStatus !== -1 ? String(data[i][colCardStatus] || "").trim() : "";
+            if (cardStatus && cardStatus.indexOf("登録済み") === -1 && (cardStatus.indexOf("URL") !== -1 || cardStatus.indexOf("未") !== -1)) {
+                guideText += "\n\n⚠️【ご注意】クレジットカードのご登録手続きが途中で止まっているため、今回は自動引き落としされません。お手数ですが、銀行振込にてお手続きをお願いいたします。（※お早めにカードのご登録完了をお願いいたします）";
+            }
 
             // LINEのmessages配列を構築（テキスト案内とFlexメッセージをパッケージ化）
             var pushMessages = [];
