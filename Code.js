@@ -2702,11 +2702,13 @@ function confirmStripePaymentSuccess(sessionId) {
  * 管理者メニューから実行：月末の一括カード決済処理（二段構えリカバリー設計）
  */
 function executeStripeBatchPayments(targetTeam) {
-    var ui = SpreadsheetApp.getUi();
+    // 予約（バックグラウンド）実行時は UI は存在しないため null にする
+    var isAuto = (targetTeam !== undefined && targetTeam !== null);
+    var ui = isAuto ? null : SpreadsheetApp.getUi();
     
     // 引数としてチーム記号が指定されていない（手動実行）場合は、プロンプトで入力させる
     var filterTeam = targetTeam;
-    if (filterTeam === undefined || filterTeam === null) {
+    if (!isAuto) {
         var teamPrompt = ui.prompt('一括カード決済の実行', 
             '決済を実行するチーム記号（A や B など）を入力してください。\n空欄のまま「OK」を押すと、全チームを対象に決済を実行します。', 
             ui.ButtonSet.OK_CANCEL);
@@ -2719,22 +2721,24 @@ function executeStripeBatchPayments(targetTeam) {
         confirmMsg = '【チーム絞り込み: ' + filterTeam + '】\\n上記チームの対象ユーザーに対して一括カード決済を実行します。よろしいですか？';
     }
 
-    // 予約（バックグラウンド）実行時はUI確認ダイアログを出さずにスキップする
-    if (targetTeam === undefined || targetTeam === null) {
+    // 手動実行時のみUI確認ダイアログを出す
+    if (!isAuto) {
         var response = ui.alert('【一括カード決済実行】', confirmMsg, ui.ButtonSet.YES_NO);
         if (response !== ui.Button.YES) return;
     }
 
     var apiKey = getStripeApiKey();
     if (!apiKey) {
-        ui.alert('エラー', 'スクリプトプロパティに STRIPE_API_KEY が設定されていません。', ui.ButtonSet.OK);
+        if (ui) ui.alert('エラー', 'スクリプトプロパティに STRIPE_API_KEY が設定されていません。', ui.ButtonSet.OK);
+        else console.error('エラー: スクリプトプロパティに STRIPE_API_KEY が設定されていません。');
         return;
     }
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName('Users');
     if (!sheet) {
-        ui.alert('エラー', 'Usersシートが見つかりません。', ui.ButtonSet.OK);
+        if (ui) ui.alert('エラー', 'Usersシートが見つかりません。', ui.ButtonSet.OK);
+        else console.error('エラー: Usersシートが見つかりません。');
         return;
     }
 
@@ -2972,9 +2976,13 @@ function executeStripeBatchPayments(targetTeam) {
     payStatusRange.setValues(payStatusValues);
     SpreadsheetApp.flush();
 
-    ui.alert('決済処理完了', 
-        '成功: ' + successCount + '件\nエラー: ' + errorCount + '件\nスキップ: ' + skippedCount + '件\n\n詳細は「当月決済ステータス」列をご確認ください。', 
-        ui.ButtonSet.OK);
+    if (ui) {
+        ui.alert('決済処理完了', 
+            '成功: ' + successCount + '件\nエラー: ' + errorCount + '件\nスキップ: ' + skippedCount + '件\n\n詳細は「当月決済ステータス」列をご確認ください。', 
+            ui.ButtonSet.OK);
+    } else {
+        console.log('決済処理完了 - 成功: ' + successCount + '件, エラー: ' + errorCount + '件, スキップ: ' + skippedCount + '件');
+    }
 }
 
 /**
