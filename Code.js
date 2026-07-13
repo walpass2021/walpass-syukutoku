@@ -1340,6 +1340,7 @@ function onOpen() {
         .addItem('【6】Stripeで一括カード決済を実行', 'executeStripeBatchPayments')
         .addItem('【6-2】一括カード決済の予約をセットする', 'scheduleStripePayments')
         .addItem('【6-3】一括カード決済の予約を取消す', 'cancelScheduledStripePayments')
+        .addItem('【6-4】現在の決済・送信予約を確認する', 'checkScheduledStatus')
         .addSeparator()
         .addItem('リッチメニュー状況を一括確認', 'checkAllRichMenuStatus')
         .addItem('最新のリッチメニューを全員に反映', 'applyRichMenusToAllUsers')
@@ -4307,4 +4308,42 @@ function sendFreeMessage() {
         resultMsg += "\n（内、" + errorCount + " 件は宛先不明などの原因で送信できませんでした）";
     }
     ui.alert('送信完了', resultMsg, ui.ButtonSet.OK);
+}
+
+
+/**
+ * 現在のカード決済予約およびLINE送信予約の状況を確認する
+ */
+function checkScheduledStatus() {
+    var ui = SpreadsheetApp.getUi();
+    var props = PropertiesService.getScriptProperties();
+    
+    var stripeTime = props.getProperty('STRIPE_SCHED_TIME');
+    var stripeTeam = props.getProperty('STRIPE_SCHED_TEAM');
+    var billingTime = props.getProperty('SCHEDULED_SEND_TIME');
+    var billingTeam = props.getProperty('SCHEDULED_SEND_TEAM');
+    
+    var msg = "【現在の自動実行の予約状況】\n\n";
+    
+    // カード決済予約
+    if (stripeTime) {
+        var targetMsg = stripeTeam ? "チーム: " + stripeTeam : "全チーム対象";
+        msg += "💳 一括カード決済の予約:\n";
+        msg += "　・実行日時: " + stripeTime + "\n";
+        msg += "　・決済対象: " + targetMsg + "\n\n";
+    } else {
+        msg += "💳 一括カード決済の予約:\n　・なし\n\n";
+    }
+    
+    // LINE送信予約
+    if (billingTime) {
+        var targetMsg = billingTeam ? "チーム: " + billingTeam : "全チーム対象";
+        msg += "💬 LINE請求送信の予約:\n";
+        msg += "　・実行日時: " + billingTime + "\n";
+        msg += "　・送信対象: " + targetMsg + "\n\n";
+    } else {
+        msg += "💬 LINE請求送信の予約:\n　・なし\n\n";
+    }
+    
+    ui.alert('予約状況確認', msg, ui.ButtonSet.OK);
 }
