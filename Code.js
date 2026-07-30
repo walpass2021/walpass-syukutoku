@@ -603,7 +603,8 @@ function submitOrders(orderData) {
         const userName = orderData.userName;
         const lineId = orderData.lineId;
 
-        // データの整合性を保つため、Usersシートから最新のカテゴリーとUserIDを再取得する
+        // データの整合性を保つため、Usersシートから最新のカテゴリー、UserID、そして「単価」を再取得する
+        var userUnitPrice = 0;
         if (usersSheet) {
             const usersData = getDataFromSheet(usersSheet);
             for (let i = 0; i < usersData.length; i++) {
@@ -613,6 +614,7 @@ function submitOrders(orderData) {
                     (lineId && String(u['LINE_ID'] || u['LINE ID'] || "").trim() === String(lineId).trim())) {
                     category = u['Category'] || category;
                     userId = u['UserID'] || userId;
+                    userUnitPrice = Number(u['単価'] || u['単価']) || 0;
                     break;
                 }
             }
@@ -653,7 +655,8 @@ function submitOrders(orderData) {
                             formattedDate,
                             productId,
                             productName,
-                            quantity
+                            quantity,
+                            userUnitPrice
                         ]);
                     }
                 }
@@ -671,7 +674,8 @@ function submitOrders(orderData) {
                         order.date,
                         order.productId,
                         order.productName,
-                        order.quantity
+                        order.quantity,
+                        userUnitPrice
                     ]);
                 }
             });
@@ -1215,7 +1219,7 @@ function ensureSheetsExist(ss) {
         ss = SpreadsheetApp.getActiveSpreadsheet();
     }
     const sheets = [
-        { name: 'Orders', headers: ['Timestamp', 'カテゴリー', 'UserID', 'UserName', 'OrderDate', 'ProductID', 'ProductName', 'Quantity'] },
+        { name: 'Orders', headers: ['Timestamp', 'カテゴリー', 'UserID', 'UserName', 'OrderDate', 'ProductID', 'ProductName', 'Quantity', 'Price'] },
         { name: 'Products', headers: ['ProductID', 'Name', 'Price', 'Category'] },
         { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', 'リッチメニュー状況', '請求書PDFリンク', 'Stripe顧客ID', 'カード登録状況', '当月決済ステータス', '適用メニューID'] },
         { name: 'DeliveryRules', headers: ['DeliveryType', 'Dates', 'MustOrderAllDays'] },
@@ -1467,6 +1471,7 @@ function updateBillingAmounts() {
     var totalUpdates = [];
     var billUpdates = [];
     var periodUpdates = [];
+    var userFinalPrices = {};
     
     data.forEach(function(row) {
         var uid = String(row[uColID]).trim();
@@ -1502,7 +1507,10 @@ function updateBillingAmounts() {
             }
             
             var billingAmount = 0;
-            if (fixedQty > 0) {
+            if (totalOrders === 0) {
+                // 合計個数が0個の場合は、無条件で請求金額を0円にする (誤請求バグ修正)
+                billingAmount = 0;
+            } else if (fixedQty > 0) {
                 // 固定数量がある場合：超過分は200円、固定分は単価で計算
                 var additionalQty = Math.max(0, totalOrders - fixedQty);
                 billingAmount = (additionalQty * 200) + (fixedQty * unitPrice);
@@ -1510,6 +1518,9 @@ function updateBillingAmounts() {
                 // 固定数量がない場合：単純に 合計 × 単価
                 billingAmount = totalOrders * unitPrice;
             }
+            
+            // 後ほどOrdersシートの単価を一括更新するために、最終単価を記録
+            userFinalPrices[uid] = unitPrice;
             
             totalUpdates.push([totalOrders]);
             billUpdates.push([billingAmount]);
@@ -1535,6 +1546,37 @@ function updateBillingAmounts() {
     }
     if (colPeriod !== -1) {
         usersSheet.getRange(2, colPeriod + 1, periodUpdates.length, 1).setValues(periodUpdates);
+    }
+    
+    // --- 月末集計の最後に、Ordersシートの当月分のPriceを一括で最終適用単価に上書き更新する ---
+    var ordersLastRow = ordersSheet.getLastRow();
+    if (ordersLastRow > 1) {
+        var ordersRange = ordersSheet.getRange(2, 1, ordersLastRow - 1, ordersSheet.getLastColumn());
+        var ordersDataForUpdate = ordersRange.getValues();
+        var ordersHeadersForUpdate = ordersSheet.getRange(1, 1, 1, ordersSheet.getLastColumn()).getValues()[0];
+        var colOPrice = findColIndex(ordersHeadersForUpdate, 'Price');
+        var colOUser = findColIndex(ordersHeadersForUpdate, 'UserID');
+        var colODate = findColIndex(ordersHeadersForUpdate, 'OrderDate');
+        
+        if (colOPrice !== -1 && colOUser !== -1 && colODate !== -1) {
+            var isOrdersUpdated = false;
+            for (var k = 0; k < ordersDataForUpdate.length; k++) {
+                var oUid = String(ordersDataForUpdate[k][colOUser]).trim();
+                var oDate = new Date(ordersDataForUpdate[k][colODate]);
+                
+                // 集計対象月と同じ月の場合
+                if (oDate.getMonth() + 1 === targetMonthNum) {
+                    var finalPrice = userFinalPrices[oUid];
+                    if (finalPrice !== undefined) {
+                        ordersDataForUpdate[k][colOPrice] = finalPrice;
+                        isOrdersUpdated = true;
+                    }
+                }
+            }
+            if (isOrdersUpdated) {
+                ordersRange.setValues(ordersDataForUpdate);
+            }
+        }
     }
     
     SpreadsheetApp.flush();
@@ -1790,17 +1832,60 @@ function sendMonthlyBilling() {
 /**
  * 送信予約用（自動実行トリガーから呼ばれる）
  */
-function autoSendMonthlyBilling() {
+function autoSendMonthlyBilling(e) {
     var props = PropertiesService.getScriptProperties();
-    var team = props.getProperty('SCHEDULED_SEND_TEAM') || "";
+    var triggerUid = (e && e.triggerUid) ? e.triggerUid : null;
+    var targetTeam = "";
     
-    console.log('[LINE請求予約実行] 自動送信を開始します。対象チーム: ' + (team || '全チーム'));
+    // マルチ予約リストから対象チームを検索
+    var listJson = props.getProperty('BILLING_SCHED_LIST');
+    var list = [];
+    if (listJson) {
+        try { list = JSON.parse(listJson); } catch (err) {}
+    }
     
-    executeBillingSend(true, team);
+    var matchedIndex = -1;
+    if (triggerUid && list.length > 0) {
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].triggerId === triggerUid) {
+                targetTeam = list[i].team || "";
+                matchedIndex = i;
+                break;
+            }
+        }
+    } else {
+        // 旧単一プロパティ互換
+        targetTeam = props.getProperty('SCHEDULED_SEND_TEAM') || "";
+    }
     
-    // 実行後のクリーンアップ（予約プロパティの消去）
-    props.deleteProperty('SCHEDULED_SEND_TIME');
-    props.deleteProperty('SCHEDULED_SEND_TEAM');
+    console.log('[LINE請求予約実行] 自動送信を開始します。対象チーム: ' + (targetTeam || '全チーム'));
+    
+    try {
+        executeBillingSend(true, targetTeam);
+    } catch (err) {
+        console.error('[LINE請求予約実行] エラーが発生しました: ' + err.toString());
+    } finally {
+        // トリガーの削除とリストからのクリーンアップ
+        if (triggerUid) {
+            var triggers = ScriptApp.getProjectTriggers();
+            for (var t = 0; t < triggers.length; t++) {
+                if (triggers[t].getUniqueId() === triggerUid) {
+                    ScriptApp.deleteTrigger(triggers[t]);
+                    break;
+                }
+            }
+        }
+        if (matchedIndex !== -1) {
+            list.splice(matchedIndex, 1);
+            if (list.length > 0) {
+                props.setProperty('BILLING_SCHED_LIST', JSON.stringify(list));
+            } else {
+                props.deleteProperty('BILLING_SCHED_LIST');
+            }
+        }
+        props.deleteProperty('SCHEDULED_SEND_TIME');
+        props.deleteProperty('SCHEDULED_SEND_TEAM');
+    }
 }
 
 /**
@@ -2071,23 +2156,20 @@ function executeBillingSend(isAuto, targetTeamInput) {
 }
 
 /**
- * 送信予約をセットする
+ * 送信予約をセットする（マルチ予約対応）
  */
 function scheduleBilling() {
     var ui = SpreadsheetApp.getUi();
     
-    // 1. チーム記号の入力を促すプロンプトを追加
+    // 1. チーム記号の入力
     var teamPrompt = ui.prompt('送信予約 - チーム選択', 
         '送信予約をセットするチーム記号（A や B など）を入力してください。\n空欄のまま「OK」を押すと、全チームを対象にします。', 
         ui.ButtonSet.OK_CANCEL);
     if (teamPrompt.getSelectedButton() !== ui.Button.OK) return;
     var team = teamPrompt.getResponseText().trim();
 
-    var scheduledTime = PropertiesService.getScriptProperties().getProperty('SCHEDULED_SEND_TIME');
-    var currentInfo = scheduledTime ? "\n\n現在 【" + scheduledTime + "】 に予約されています。" : "";
-    
     // 2. 配信日時の入力
-    var response = ui.prompt('送信予約をセット', '配信したい日時を入力してください（形式: MM/DD HH:mm）\n例: 05/06 09:00' + currentInfo, ui.ButtonSet.OK_CANCEL);
+    var response = ui.prompt('送信予約をセット', '配信したい日時を入力してください（形式: MM/DD HH:mm）\n例: 05/06 09:00', ui.ButtonSet.OK_CANCEL);
     if (response.getSelectedButton() !== ui.Button.OK) return;
     
     var input = response.getResponseText().trim();
@@ -2105,33 +2187,40 @@ function scheduleBilling() {
     
     var targetDate = new Date(now.getFullYear(), month, day, hour, minute);
     if (targetDate < now) {
-        // 年をまたぐ可能性を考慮
         targetDate.setFullYear(now.getFullYear() + 1);
     }
     
-    // 既存の予約を削除
-    cancelSchedule(true);
-    
-    // 新しいトリガーを作成
-    ScriptApp.newTrigger('autoSendMonthlyBilling')
+    // 新しいトリガーを作成（既存の予約は上書き消去せずに追加保持）
+    var trigger = ScriptApp.newTrigger('autoSendMonthlyBilling')
         .timeBased()
         .at(targetDate)
         .create();
     
     var timeStr = Utilities.formatDate(targetDate, "Asia/Tokyo", "yyyy/MM/dd HH:mm");
     var props = PropertiesService.getScriptProperties();
-    props.setProperty('SCHEDULED_SEND_TIME', timeStr);
-    props.setProperty('SCHEDULED_SEND_TEAM', team); // チーム設定を保存
+    
+    // リスト構造でマルチ保存
+    var listJson = props.getProperty('BILLING_SCHED_LIST');
+    var list = [];
+    if (listJson) {
+        try { list = JSON.parse(listJson); } catch (err) {}
+    }
+    list.push({
+        triggerId: trigger.getUniqueId(),
+        time: timeStr,
+        team: team
+    });
+    props.setProperty('BILLING_SCHED_LIST', JSON.stringify(list));
     
     var targetMsg = team ? '【チーム: ' + team + '】' : '【全チーム対象】';
     ui.alert('予約完了', 
-        timeStr + ' に送信予約をセットしました。\n' +
+        timeStr + ' に送信予約を追加しました。\n' +
         '■ 対象: ' + targetMsg + '\n\n' +
-        '※ 実行前に【2】PDF作成を忘れずに完了させてください。', ui.ButtonSet.OK);
+        '※【6-4】現在の決済・送信予約を確認する メニューから全予約の確認が可能です。', ui.ButtonSet.OK);
 }
 
 /**
- * 送信予約を取消す
+ * 送信予約を全件取消す
  */
 function cancelSchedule(isSilent) {
     var triggers = ScriptApp.getProjectTriggers();
@@ -2142,12 +2231,14 @@ function cancelSchedule(isSilent) {
             count++;
         }
     }
-    PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TIME');
-    PropertiesService.getScriptProperties().deleteProperty('SCHEDULED_SEND_TEAM');
+    var props = PropertiesService.getScriptProperties();
+    props.deleteProperty('BILLING_SCHED_LIST');
+    props.deleteProperty('SCHEDULED_SEND_TIME');
+    props.deleteProperty('SCHEDULED_SEND_TEAM');
     
     if (!isSilent) {
         var ui = SpreadsheetApp.getUi();
-        ui.alert('予約取消', count + '件の予約を取り消しました。', ui.ButtonSet.OK);
+        ui.alert('予約取消', count + '件のLINE送信予約を取り消しました。', ui.ButtonSet.OK);
     }
 }
 
@@ -4032,6 +4123,9 @@ function getColLetter(colNum) {
 /**
  * 一括カード決済の予約（タイマー実行）をセットする
  */
+/**
+ * 一括カード決済の予約（タイマー実行）をセットする（マルチ予約対応）
+ */
 function scheduleStripePayments() {
     var ui = SpreadsheetApp.getUi();
     
@@ -4067,76 +4161,114 @@ function scheduleStripePayments() {
         return;
     }
 
-    // 既存の予約トリガーを一旦削除（重複防止）
-    cancelScheduledStripePayments(true);
-
-    // スクリプトプロパティに設定を保存
-    var props = PropertiesService.getScriptProperties();
-    props.setProperty('STRIPE_SCHED_TEAM', team);
-    props.setProperty('STRIPE_SCHED_TIME', timeStr);
-
-    // タイムベースのワンショットトリガーを作成
+    // タイムベースのワンショットトリガーを作成（既存の予約は保持）
     var trigger = ScriptApp.newTrigger('runScheduledStripePayments')
         .timeBased()
         .at(targetDate)
         .create();
 
-    props.setProperty('STRIPE_SCHED_TRIGGER_ID', trigger.getUniqueId());
+    var props = PropertiesService.getScriptProperties();
+    var listJson = props.getProperty('STRIPE_SCHED_LIST');
+    var list = [];
+    if (listJson) {
+        try { list = JSON.parse(listJson); } catch (err) {}
+    }
+    list.push({
+        triggerId: trigger.getUniqueId(),
+        time: timeStr,
+        team: team
+    });
+    props.setProperty('STRIPE_SCHED_LIST', JSON.stringify(list));
 
     var targetMsg = team ? '【チーム: ' + team + '】' : '【全チーム対象】';
     ui.alert('予約完了', 
-        '一括カード決済の自動実行をセットしました。\n\n' +
+        '一括カード決済の自動実行予約を追加しました。\n\n' +
         '■ 実行日時: ' + timeStr + '\n' +
         '■ 決済対象: ' + targetMsg + '\n\n' +
-        '※ 指定の時間になると、バックグラウンドで自動的に引き落としとLINE通知が実行されます。', 
+        '※【6-4】現在の決済・送信予約を確認する メニューから全予約の確認が可能です。', 
         ui.ButtonSet.OK);
 }
 
 /**
- * 予約時間になるとシステムから自動起動される関数
+ * 予約時間になるとシステムから自動起動される関数（マルチ予約対応）
  */
-function runScheduledStripePayments() {
+function runScheduledStripePayments(e) {
     var props = PropertiesService.getScriptProperties();
-    var team = props.getProperty('STRIPE_SCHED_TEAM'); // 保存したチームを取得 (空の可能性あり)
+    var triggerUid = (e && e.triggerUid) ? e.triggerUid : null;
+    var targetTeam = "";
     
-    console.log('[Stripe予約実行] 自動決済を開始します。対象チーム: ' + (team || '全チーム'));
-
+    var listJson = props.getProperty('STRIPE_SCHED_LIST');
+    var list = [];
+    if (listJson) {
+        try { list = JSON.parse(listJson); } catch (err) {}
+    }
+    
+    var matchedIndex = -1;
+    if (triggerUid && list.length > 0) {
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].triggerId === triggerUid) {
+                targetTeam = list[i].team || "";
+                matchedIndex = i;
+                break;
+            }
+        }
+    } else {
+        targetTeam = props.getProperty('STRIPE_SCHED_TEAM') || "";
+    }
+    
+    console.log('[Stripe予約実行] 自動決済を開始します。対象チーム: ' + (targetTeam || '全チーム'));
+    
     try {
-        // Stripe一括決済をバックグラウンド実行（引数を渡してUI警告をスキップ）
-        executeStripeBatchPayments(team || "");
+        executeStripeBatchPayments(targetTeam || "");
         console.log('[Stripe予約実行] 自動決済が正常に終了しました。');
-    } catch (e) {
-        console.error('[Stripe予約実行] エラーが発生しました: ' + e.toString());
+    } catch (err) {
+        console.error('[Stripe予約実行] エラーが発生しました: ' + err.toString());
     } finally {
-        // 実行後のトリガーおよび設定のクリーンアップ
-        cancelScheduledStripePayments(true);
+        // トリガーの削除とリストからのクリーンアップ
+        if (triggerUid) {
+            var triggers = ScriptApp.getProjectTriggers();
+            for (var t = 0; t < triggers.length; t++) {
+                if (triggers[t].getUniqueId() === triggerUid) {
+                    ScriptApp.deleteTrigger(triggers[t]);
+                    break;
+                }
+            }
+        }
+        if (matchedIndex !== -1) {
+            list.splice(matchedIndex, 1);
+            if (list.length > 0) {
+                props.setProperty('STRIPE_SCHED_LIST', JSON.stringify(list));
+            } else {
+                props.deleteProperty('STRIPE_SCHED_LIST');
+            }
+        }
+        props.deleteProperty('STRIPE_SCHED_TEAM');
+        props.deleteProperty('STRIPE_SCHED_TIME');
+        props.deleteProperty('STRIPE_SCHED_TRIGGER_ID');
     }
 }
 
 /**
- * セットされている一括カード決済の予約を取り消す
+ * セットされている一括カード決済の予約を全件取り消す
  */
 function cancelScheduledStripePayments(isSilent) {
-    var props = PropertiesService.getScriptProperties();
-    var triggerId = props.getProperty('STRIPE_SCHED_TRIGGER_ID');
-    
-    if (triggerId) {
-        var triggers = ScriptApp.getProjectTriggers();
-        for (var i = 0; i < triggers.length; i++) {
-            if (triggers[i].getUniqueId() === triggerId) {
-                ScriptApp.deleteTrigger(triggers[i]);
-                break;
-            }
+    var triggers = ScriptApp.getProjectTriggers();
+    var count = 0;
+    for (var i = 0; i < triggers.length; i++) {
+        if (triggers[i].getHandlerFunction() === 'runScheduledStripePayments') {
+            ScriptApp.deleteTrigger(triggers[i]);
+            count++;
         }
     }
 
-    // 関連プロパティをクリア
+    var props = PropertiesService.getScriptProperties();
+    props.deleteProperty('STRIPE_SCHED_LIST');
     props.deleteProperty('STRIPE_SCHED_TEAM');
     props.deleteProperty('STRIPE_SCHED_TIME');
     props.deleteProperty('STRIPE_SCHED_TRIGGER_ID');
 
     if (!isSilent) {
-        SpreadsheetApp.getUi().alert('予約取消完了', 'セットされていたカード決済の自動実行予約を取り消しました。', SpreadsheetApp.getUi().ButtonSet.OK);
+        SpreadsheetApp.getUi().alert('予約取消完了', count + '件のカード決済自動予約を取り消しました。', SpreadsheetApp.getUi().ButtonSet.OK);
     }
 }
 
@@ -4312,37 +4444,62 @@ function sendFreeMessage() {
 
 
 /**
- * 現在のカード決済予約およびLINE送信予約の状況を確認する
+ * 現在のカード決済予約およびLINE送信予約の状況を確認する（マルチ表示対応）
  */
 function checkScheduledStatus() {
     var ui = SpreadsheetApp.getUi();
     var props = PropertiesService.getScriptProperties();
     
-    var stripeTime = props.getProperty('STRIPE_SCHED_TIME');
-    var stripeTeam = props.getProperty('STRIPE_SCHED_TEAM');
-    var billingTime = props.getProperty('SCHEDULED_SEND_TIME');
-    var billingTeam = props.getProperty('SCHEDULED_SEND_TEAM');
-    
     var msg = "【現在の自動実行の予約状況】\n\n";
     
-    // カード決済予約
-    if (stripeTime) {
-        var targetMsg = stripeTeam ? "チーム: " + stripeTeam : "全チーム対象";
-        msg += "💳 一括カード決済の予約:\n";
-        msg += "　・実行日時: " + stripeTime + "\n";
-        msg += "　・決済対象: " + targetMsg + "\n\n";
-    } else {
-        msg += "💳 一括カード決済の予約:\n　・なし\n\n";
+    // 1. LINE送信予約
+    var billingListJson = props.getProperty('BILLING_SCHED_LIST');
+    var billingList = [];
+    if (billingListJson) {
+        try { billingList = JSON.parse(billingListJson); } catch (e) {}
+    }
+    // 旧形式補換
+    if (billingList.length === 0 && props.getProperty('SCHEDULED_SEND_TIME')) {
+        billingList.push({
+            time: props.getProperty('SCHEDULED_SEND_TIME'),
+            team: props.getProperty('SCHEDULED_SEND_TEAM') || ""
+        });
     }
     
-    // LINE送信予約
-    if (billingTime) {
-        var targetMsg = billingTeam ? "チーム: " + billingTeam : "全チーム対象";
-        msg += "💬 LINE請求送信の予約:\n";
-        msg += "　・実行日時: " + billingTime + "\n";
-        msg += "　・送信対象: " + targetMsg + "\n\n";
+    if (billingList.length > 0) {
+        msg += "💬 LINE請求送信の予約 (" + billingList.length + "件):\n";
+        for (var b = 0; b < billingList.length; b++) {
+            var bTarget = billingList[b].team ? "チーム: " + billingList[b].team : "全チーム対象";
+            msg += "　 " + (b + 1) + ". " + billingList[b].time + " (" + bTarget + ")\n";
+        }
+        msg += "\n";
     } else {
         msg += "💬 LINE請求送信の予約:\n　・なし\n\n";
+    }
+    
+    // 2. カード決済予約
+    var stripeListJson = props.getProperty('STRIPE_SCHED_LIST');
+    var stripeList = [];
+    if (stripeListJson) {
+        try { stripeList = JSON.parse(stripeListJson); } catch (e) {}
+    }
+    // 旧形式補換
+    if (stripeList.length === 0 && props.getProperty('STRIPE_SCHED_TIME')) {
+        stripeList.push({
+            time: props.getProperty('STRIPE_SCHED_TIME'),
+            team: props.getProperty('STRIPE_SCHED_TEAM') || ""
+        });
+    }
+    
+    if (stripeList.length > 0) {
+        msg += "💳 一括カード決済の予約 (" + stripeList.length + "件):\n";
+        for (var s = 0; s < stripeList.length; s++) {
+            var sTarget = stripeList[s].team ? "チーム: " + stripeList[s].team : "全チーム対象";
+            msg += "　 " + (s + 1) + ". " + stripeList[s].time + " (" + sTarget + ")\n";
+        }
+        msg += "\n";
+    } else {
+        msg += "💳 一括カード決済の予約:\n　・なし\n\n";
     }
     
     ui.alert('予約状況確認', msg, ui.ButtonSet.OK);
