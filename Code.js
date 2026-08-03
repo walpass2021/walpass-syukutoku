@@ -1738,7 +1738,7 @@ function generateInvoicePdfs() {
                 var p2 = String(data[i][colU2P] || "").trim();
                 unpaidItems.push(teamConf.label2 + (p2 ? "(" + p2 + "月分)" : "") + "：¥" + unpaid2.toLocaleString());
             }
-            if (unpaidItems.length > 0) breakdownStr += "\n未払い分：" + unpaidItems.join(" / ");
+            if (unpaidItems.length > 0) breakdownStr += "\n繰越分：" + unpaidItems.join(" / ");
 
             // --- PDF生成 ---
             var templateId = teamTemplates[teamCode] || TEMPLATE_DOC_ID;
