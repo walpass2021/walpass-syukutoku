@@ -1465,12 +1465,14 @@ function updateBillingAmounts() {
     var colTotal = findColIndex(headers, '総合計(個数)');
     var colBill = findColIndex(headers, '請求金額');
     var colPeriod = findColIndex(headers, '時期');
+    var colPayStatus = findColIndex(headers, '当月決済ステータス');
     
     var data = usersSheet.getRange(2, 1, usersSheet.getLastRow()-1, headers.length).getValues();
     
     var totalUpdates = [];
     var billUpdates = [];
     var periodUpdates = [];
+    var payStatusUpdates = [];
     var userFinalPrices = {};
     
     data.forEach(function(row) {
@@ -1525,19 +1527,22 @@ function updateBillingAmounts() {
             totalUpdates.push([totalOrders]);
             billUpdates.push([billingAmount]);
             periodUpdates.push([targetMonthNum]); // 時期列に対象月を自動入力
+            payStatusUpdates.push([""]); // 月末集計時に当月決済ステータスを自動クリア（翌月決済用）
         } else {
             // 対象外のチームの場合は、現在のスプレッドシート上の値をそのまま維持
             var currentTotal = (colTotal !== -1) ? row[colTotal] : "";
             var currentBill = (colBill !== -1) ? row[colBill] : "";
             var currentPeriod = (colPeriod !== -1) ? row[colPeriod] : "";
+            var currentPayStatus = (colPayStatus !== -1) ? row[colPayStatus] : "";
             
             totalUpdates.push([currentTotal]);
             billUpdates.push([currentBill]);
             periodUpdates.push([currentPeriod]);
+            payStatusUpdates.push([currentPayStatus]);
         }
     });
 
-    // F列（個数）、H列（請求金額）、I列（時期）を個別に更新（G列の単価などを保護）
+    // F列（個数）、H列（請求金額）、I列（時期）、当月決済ステータスを個別に更新（G列の単価などを保護）
     if (colTotal !== -1) {
         usersSheet.getRange(2, colTotal + 1, totalUpdates.length, 1).setValues(totalUpdates);
     }
@@ -1546,6 +1551,9 @@ function updateBillingAmounts() {
     }
     if (colPeriod !== -1) {
         usersSheet.getRange(2, colPeriod + 1, periodUpdates.length, 1).setValues(periodUpdates);
+    }
+    if (colPayStatus !== -1) {
+        usersSheet.getRange(2, colPayStatus + 1, payStatusUpdates.length, 1).setValues(payStatusUpdates);
     }
     
     // --- 月末集計の最後に、Ordersシートの当月分のPriceを一括で最終適用単価に上書き更新する ---
@@ -2094,7 +2102,7 @@ function executeBillingSend(isAuto, targetTeamInput) {
             // クレジットカード未登録者への注意喚起メッセージ自動挿入
             var cardStatus = colCardStatus !== -1 ? String(data[i][colCardStatus] || "").trim() : "";
             if (cardStatus && cardStatus.indexOf("登録済み") === -1 && (cardStatus.indexOf("URL") !== -1 || cardStatus.indexOf("未") !== -1)) {
-                guideText += "\n\n⚠️【ご注意】クレジットカードのご登録手続きが途中で止まっているため、今回は自動引き落としされません。お手数ですが、銀行振込にてお手続きをお願いいたします。（※お早めにカードのご登録完了をお願いいたします）";
+                guideText += "\n\n※お支払い方法は「銀行振込」となります。お手数ですが、期日までにお振込み手続きをお願いいたします。";
             }
 
             // LINEのmessages配列を構築（テキスト案内とFlexメッセージをパッケージ化）
