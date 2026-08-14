@@ -1159,8 +1159,10 @@ function getUserTeamSettings(lineId, urlTeamCode, cachedUsers, cachedMenuData, c
             }
 
             if (colTeam !== -1) {
+                var normTargetCode = String(targetTeamCode || "").replace(/[\s\t\n\r　]/g, '').toUpperCase();
                 for (var j = 0; j < menuData.length; j++) {
-                    if (String(menuData[j][colTeam]).trim() === targetTeamCode) {
+                    var normMenuTeam = String(menuData[j][colTeam] || "").replace(/[\s\t\n\r　]/g, '').toUpperCase();
+                    if (normMenuTeam === normTargetCode) {
                         var rawLogoUrl = (colLogo !== -1) ? String(menuData[j][colLogo] || "").trim() : "";
                         var logoUrl = rawLogoUrl;
                         if (logoUrl.indexOf('drive.google.com') !== -1) {
@@ -1405,7 +1407,7 @@ function updateBillingAmounts() {
             var cAvgNormalPrice = findColIndex(mHeaders, '平均単価_通常単価');
             
             for (var m = 1; m < mData.length; m++) {
-                var tCode = String(mData[m][cT] || "").trim();
+                var tCode = String(mData[m][cT] || "").replace(/[\s\t\n\r　]/g, '').toUpperCase();
                 if (tCode) {
                     teamDiscounts[tCode] = {
                         qty: (cDiscountQty !== -1) ? (Number(mData[m][cDiscountQty]) || 0) : 0,
@@ -1477,10 +1479,12 @@ function updateBillingAmounts() {
     
     data.forEach(function(row) {
         var uid = String(row[uColID]).trim();
-        var teamCode = (uColTeam !== -1) ? String(row[uColTeam]).trim() : "";
+        var rawTeamCode = (uColTeam !== -1) ? String(row[uColTeam]).trim() : "";
+        var teamCode = rawTeamCode.replace(/[\s\t\n\r　]/g, '').toUpperCase();
+        var normTargetInput = String(targetTeamCode || "").replace(/[\s\t\n\r　]/g, '').toUpperCase();
         
         // 対象のチームかどうか判定
-        var isTarget = (targetTeamCode === "" || teamCode === targetTeamCode);
+        var isTarget = (normTargetInput === "" || teamCode === normTargetInput);
         
         if (isTarget) {
             var totalOrders = userTotals[uid] || 0;
