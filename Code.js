@@ -1807,7 +1807,7 @@ function generateInvoicePdfs() {
             } else {
                 // 銀行振込者（未登録・URL発行済も含む）の場合
                 if (cardStatus && cardStatus.indexOf("登録済み") === -1 && (cardStatus.indexOf("URL") !== -1 || cardStatus.indexOf("未") !== -1)) {
-                    body.replaceText("銀行お振込み", "銀行お振込み\n(⚠️クレジットカードのご登録手続きが未完了(URL発行の段階)のため、今回は自動引き落としされません。お手数ですがお振込みをお願いいたします。\n※お早めにカードのご登録完了をお願いいたします)");
+                    body.replaceText("銀行お振込み", "銀行お振込み\n(※お支払い方法は銀行振込となります。お手数ですが期限内にお振込み手続きをお願いいたします)");
                 }
                 
                 // 目印の文字だけを綺麗に消去する
