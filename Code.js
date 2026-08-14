@@ -2099,12 +2099,6 @@ function executeBillingSend(isAuto, targetTeamInput) {
                 .replace(/{PeriodStr}/g, periodStr)
                 .replace(/{Period}/g, periodStr);
 
-            // クレジットカード未登録者への注意喚起メッセージ自動挿入
-            var cardStatus = colCardStatus !== -1 ? String(data[i][colCardStatus] || "").trim() : "";
-            if (cardStatus && cardStatus.indexOf("登録済み") === -1 && (cardStatus.indexOf("URL") !== -1 || cardStatus.indexOf("未") !== -1)) {
-                guideText += "\n\n※お支払い方法は「銀行振込」となります。お手数ですが、期日までにお振込み手続きをお願いいたします。";
-            }
-
             // LINEのmessages配列を構築（テキスト案内とFlexメッセージをパッケージ化）
             var pushMessages = [];
             if (guideText) {
