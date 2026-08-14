@@ -1223,7 +1223,7 @@ function ensureSheetsExist(ss) {
     const sheets = [
         { name: 'Orders', headers: ['Timestamp', 'カテゴリー', 'UserID', 'UserName', 'OrderDate', 'ProductID', 'ProductName', 'Quantity', 'Price'] },
         { name: 'Products', headers: ['ProductID', 'Name', 'Price', 'Category'] },
-        { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE ID', '総合計(個数)', '単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', 'リッチメニュー状況', '請求書PDFリンク', 'Stripe顧客ID', 'カード登録状況', '当月決済ステータス', '適用メニューID'] },
+        { name: 'Users', headers: ['UserID', 'Name', 'Category', 'DeliveryType', 'LINE ID', '総合計(個数)', '単価', '適用単価', '請求金額', '時期', 'カタカナ名', 'チーム記号', 'チーム名', 'パン未払_時期', 'パン未払_金額', '弁当未払_時期', '弁当未払_金額', '固定数量', 'お弁当_時期', 'お弁当_金額', '請求書送信済', 'リッチメニュー状況', '請求書PDFリンク', 'Stripe顧客ID', 'カード登録状況', '当月決済ステータス', '適用メニューID'] },
         { name: 'DeliveryRules', headers: ['DeliveryType', 'Dates', 'MustOrderAllDays'] },
         { name: 'メニュー設定', headers: ['チーム記号', 'メニューID', 'チームロゴ画像URL', 'テーマカラー', 'リッチメニュードライブ画像ID', 'パスコード', 'ボタン1', 'ボタン2', 'ボタン3', 'ボタン4', 'ボタン5', 'ボタン6', '請求書テンプレートID', '内訳表示形式', 'カレンダーID', '請求書保存先フォルダID', 'カード決済導入', '利用規約URL', '最低注文個数', '割引対象個数', '割引後単価', 'サイクル機能非表示', '平均単価_基準数量', '平均単価_達成単価', '平均単価_通常単価', '配布リスト形式', '出力ファイル形式', '発注リスト曜日グループ', 'サブタイトル色', '当月項目1ラベル', '当月項目2ラベル'] },
         { name: 'LINE受信箱', headers: ['受信日時', '送信されたお名前', 'LINEユーザーID'] },
@@ -1468,6 +1468,15 @@ function updateBillingAmounts() {
     var colBill = findColIndex(headers, '請求金額');
     var colPeriod = findColIndex(headers, '時期');
     var colPayStatus = findColIndex(headers, '当月決済ステータス');
+    var colAppliedPrice = findColIndex(headers, '適用単価');
+
+    // 「適用単価」列がUsersシートに存在しない場合は動的に追加作成する
+    if (colAppliedPrice === -1) {
+        var uLastCol = usersSheet.getLastColumn();
+        usersSheet.getRange(1, uLastCol + 1).setValue('適用単価');
+        headers = usersSheet.getRange(1, 1, 1, uLastCol + 1).getValues()[0];
+        colAppliedPrice = findColIndex(headers, '適用単価');
+    }
     
     var data = usersSheet.getRange(2, 1, usersSheet.getLastRow()-1, headers.length).getValues();
     
@@ -1475,6 +1484,7 @@ function updateBillingAmounts() {
     var billUpdates = [];
     var periodUpdates = [];
     var payStatusUpdates = [];
+    var appliedPriceUpdates = [];
     var userFinalPrices = {};
     
     data.forEach(function(row) {
@@ -1532,21 +1542,24 @@ function updateBillingAmounts() {
             billUpdates.push([billingAmount]);
             periodUpdates.push([targetMonthNum]); // 時期列に対象月を自動入力
             payStatusUpdates.push([""]); // 月末集計時に当月決済ステータスを自動クリア（翌月決済用）
+            appliedPriceUpdates.push([unitPrice]); // 適用単価（各種割引反映後）を自動入力
         } else {
             // 対象外のチームの場合は、現在のスプレッドシート上の値をそのまま維持
             var currentTotal = (colTotal !== -1) ? row[colTotal] : "";
             var currentBill = (colBill !== -1) ? row[colBill] : "";
             var currentPeriod = (colPeriod !== -1) ? row[colPeriod] : "";
             var currentPayStatus = (colPayStatus !== -1) ? row[colPayStatus] : "";
+            var currentAppliedPrice = (colAppliedPrice !== -1) ? row[colAppliedPrice] : "";
             
             totalUpdates.push([currentTotal]);
             billUpdates.push([currentBill]);
             periodUpdates.push([currentPeriod]);
             payStatusUpdates.push([currentPayStatus]);
+            appliedPriceUpdates.push([currentAppliedPrice]);
         }
     });
 
-    // F列（個数）、H列（請求金額）、I列（時期）、当月決済ステータスを個別に更新（G列の単価などを保護）
+    // F列（個数）、H列（請求金額）、I列（時期）、当月決済ステータス、適用単価を個別に更新（G列の基本単価などを保護）
     if (colTotal !== -1) {
         usersSheet.getRange(2, colTotal + 1, totalUpdates.length, 1).setValues(totalUpdates);
     }
@@ -1558,6 +1571,9 @@ function updateBillingAmounts() {
     }
     if (colPayStatus !== -1) {
         usersSheet.getRange(2, colPayStatus + 1, payStatusUpdates.length, 1).setValues(payStatusUpdates);
+    }
+    if (colAppliedPrice !== -1) {
+        usersSheet.getRange(2, colAppliedPrice + 1, appliedPriceUpdates.length, 1).setValues(appliedPriceUpdates);
     }
     
     // --- 月末集計の最後に、Ordersシートの当月分のPriceを一括で最終適用単価に上書き更新する ---
