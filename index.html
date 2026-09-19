@@ -27,14 +27,14 @@
         }
 
         header {
-            background-color: var(--accent-color);
-            color: #fff;
+            background: linear-gradient(135deg, #00bfff 0%, #00bfff 45%, #ffffff 100%);
+            color: #0f2942;
             padding: 12px 15px;
             text-align: center;
             position: sticky;
             top: 0;
             z-index: 100;
-            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
+            box-shadow: 0 2px 8px rgba(0, 191, 255, 0.25);
         }
 
         .header-logo {
@@ -654,9 +654,11 @@
 
     <script>
         // ==========================================
-        // V2.0設定: GASのWebアプリURLを指定
+        // V2.0設定: GASのWebアプリURLを動的に自動解決
         // ==========================================
-        const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbzks61SfmZxaG4EJnX8E0p5kMop2gJ6Pyac8yLk348kzwJwfth6tuTEV0Fda9pY5pANBw/exec';
+        var GAS_API_URL = (typeof _gasInjectedApiUrl !== 'undefined' && _gasInjectedApiUrl)
+            ? _gasInjectedApiUrl
+            : 'https://script.google.com/macros/s/AKfycbxfzj5x03xlk7hp8UATNmrryPCwtm4WVxB_8vftPnjHrmCQSbu1TFAFAGbEM20M6pMj/exec';
 
         // ==========================================
         // JSONP通信ヘルパー (CORS回避用)
@@ -753,64 +755,41 @@
                     }
                 });
 
-                // LIFFの初期化 (非同期を待つがフリーズしない構造に)
-                loadingText.innerText = "Please wait...";
+                // ★ 爆速化チューニング：LIFFの解決を待たずに即座にデータ取得を並列開始
+                proceedToFetchData();
 
-                // ★PCブラウザ確認用隠しコマンド：パラメータに liffSkip=true があればLIFF認証壁を完全スルー
-                var pParams = new URLSearchParams(window.location.search);
-                if (pParams.has('liffSkip')) {
-                    loadingText.innerText = "LIFFバイパス中...";
-                    proceedToFetchData();
-                    return;
-                }
-
-                var liffResolved = false;
-
-                // フリーズ対策：強制的に8秒後に次へ進む
-                var fallbackTimeout = setTimeout(function () {
-                    if (!liffResolved) {
-                        liffResolved = true;
-                        loadingText.innerText = "Please wait...";
-                        proceedToFetchData();
-                    }
-                }, 8000);
+                // LIFFの初期化（バックグラウンドで並列実行）
+                var targetLiffId = (typeof _gasInjectedLiffId !== "undefined" && _gasInjectedLiffId) ? _gasInjectedLiffId : "2009233341-VFgBMdDu";
 
                 liff.init({
-                    liffId: "2009233341-VFgBMdDu",
-                    withLoginOnExternalBrowser: true // GASのリダイレクト対策
+                    liffId: targetLiffId
                 }).then(function () {
-                    if (!liff.isLoggedIn()) {
-                        // 未ログイン時は強制ログイン（リダイレクトされるので以降の処理は不要）
-                        liff.login({ redirectUri: window.location.href });
-                        return;
-                    }
+                    try {
+                        var ctx = liff.getContext();
+                        if (ctx && ctx.userId) {
+                            lineUserId = ctx.userId;
+                        }
+                    } catch (e) { }
 
-                    // V2.0: iframe外での動作となるため、getProfileで確実かつシンプルにID取得可能
-                    liff.getProfile().then(function (profile) {
-                        if (profile && profile.userId) {
-                            lineUserId = profile.userId;
+                    try {
+                        if (!lineUserId && liff.getDecodedIDToken) {
+                            var decoded = liff.getDecodedIDToken();
+                            if (decoded && decoded.sub) {
+                                lineUserId = decoded.sub;
+                            }
                         }
-                        if (!liffResolved) {
-                            liffResolved = true;
-                            clearTimeout(fallbackTimeout);
-                            proceedToFetchData();
-                        }
-                    }).catch(function (err) {
-                        console.error("LIFF getProfile Error:", err);
-                        if (!liffResolved) {
-                            liffResolved = true;
-                            clearTimeout(fallbackTimeout);
-                            proceedToFetchData();
-                        }
-                    });
-                })
-                    .catch(function (err) {
-                        if (!liffResolved) {
-                            liffResolved = true;
-                            clearTimeout(fallbackTimeout);
-                            proceedToFetchData();
-                        }
-                    });
+                    } catch (e) { }
+
+                    if (!lineUserId && liff.isLoggedIn()) {
+                        liff.getProfile().then(function (profile) {
+                            if (profile && profile.userId) {
+                                lineUserId = profile.userId;
+                            }
+                        }).catch(function () {});
+                    }
+                }).catch(function (err) {
+                    console.warn("LIFF init Error (proceeding anyway):", err);
+                });
 
             } catch (fatalError) {
                 var loadingText = document.getElementById('loadingText');
@@ -864,31 +843,69 @@
                 // ロゴ画像の書き換え
                 if (settings.logoUrl) {
                     var logoDiv = document.querySelector('.header-logo');
-                    var logoImg = logoDiv.querySelector('img');
-                    if (logoImg) {
+                    var logoImg = logoDiv ? logoDiv.querySelector('img') : null;
+                    if (logoDiv && logoImg) {
                         var url = settings.logoUrl;
-                        // GoogleドライブのURLを画像表示用に変換する
-                        var match = url.match(/(?:file\/d\/|id=)([a-zA-Z0-9_-]+)/);
-                        if (match && match[1]) {
-                            url = 'https://drive.google.com/thumbnail?id=' + match[1] + '&sz=w500';
+                        if (url.indexOf('drive.google.com') !== -1 && url.indexOf('thumbnail?') === -1) {
+                            var match = url.match(/(?:file\/d\/|id=|\/d\/|open\?id=)([a-zA-Z0-9_-]{20,})/);
+                            if (match && match[1]) {
+                                url = 'https://drive.google.com/thumbnail?id=' + match[1] + '&sz=w500';
+                            }
                         }
                         logoImg.src = url;
                         logoDiv.style.display = 'block';
                     }
                 }
 
-                // テーマカラーの書き換え
-                if (settings.themeColor) {
-                    document.documentElement.style.setProperty('--accent-color', settings.themeColor);
-                    
-                    // 背景色（テーマカラー）の明るさを判定して、文字色を自動調整
-                    // ただし、settings.subtitleColor が明示的に指定されている場合はそれを優先
-                    var textColor = settings.subtitleColor || getContrastYIQ(settings.themeColor);
+                // ヘッダー背景（画像 or グラデーション）の適用
+                var bgImgUrl = settings.bgImageUrl || "";
+                
+                // テーマカラー列に画像URL（httpまたはdrive.google）が入っている場合も自動認識
+                if (!bgImgUrl && settings.themeColor && (settings.themeColor.indexOf('http') === 0 || settings.themeColor.indexOf('drive.google.com') !== -1)) {
+                    bgImgUrl = settings.themeColor;
+                }
+
+                // GoogleドライブURLの変換
+                if (bgImgUrl && bgImgUrl.indexOf('drive.google.com') !== -1) {
+                    var bgMatch = bgImgUrl.match(/(?:file\/d\/|id=|\/d\/|open\?id=)([a-zA-Z0-9_-]{20,})/);
+                    if (bgMatch && bgMatch[1]) {
+                        bgImgUrl = 'https://drive.google.com/thumbnail?id=' + bgMatch[1] + '&sz=w800';
+                    }
+                }
+
+                if (bgImgUrl && header) {
+                    header.style.background = "linear-gradient(rgba(0,0,0,0.2), rgba(0,0,0,0.45)), url('" + bgImgUrl + "') center/cover no-repeat";
+                    header.style.color = settings.subtitleColor || '#ffffff';
+                    var titleElem = header.querySelector('h1');
+                    if (titleElem) {
+                        titleElem.style.color = settings.subtitleColor || '#ffffff';
+                        titleElem.style.textShadow = '0 2px 6px rgba(0,0,0,0.8)';
+                    }
+                } else {
+                    var defaultHeaderGradient = 'linear-gradient(135deg, #00bfff 0%, #00bfff 45%, #ffffff 100%)';
+                    var headerBg = defaultHeaderGradient;
+                    var headerTextColor = '#0f2942';
+
+                    if (settings.themeColor) {
+                        var tColor = String(settings.themeColor).trim();
+                        if (tColor.indexOf('gradient') !== -1) {
+                            headerBg = tColor;
+                            headerTextColor = settings.subtitleColor || '#ffffff';
+                        } else if (tColor.indexOf(',') !== -1) {
+                            var parts = tColor.split(',').map(function(s) { return s.trim(); });
+                            headerBg = 'linear-gradient(135deg, ' + parts[0] + ' 0%, ' + parts[0] + ' 45%, ' + parts[1] + ' 100%)';
+                            headerTextColor = settings.subtitleColor || '#0f2942';
+                        } else if (tColor.toLowerCase() === '#00bfff' || tColor.toLowerCase() === '00bfff') {
+                            headerBg = defaultHeaderGradient;
+                            headerTextColor = '#0f2942';
+                        }
+                    }
+
                     if (header) {
-                        header.style.color = textColor;
-                        // ロゴ下のタイトルの色も明示的にセット
+                        header.style.background = headerBg;
+                        header.style.color = headerTextColor;
                         var titleElem = header.querySelector('h1');
-                        if (titleElem) titleElem.style.color = textColor;
+                        if (titleElem) titleElem.style.color = headerTextColor;
                     }
                 }
             }
@@ -915,14 +932,14 @@
 
         function fetchInitialData() {
             document.getElementById('loading').style.display = 'flex';
-            document.getElementById('loadingText').innerText = "Please wait...";
+            document.getElementById('loadingText').innerText = "データ読み込み中...";
 
-            // タイムアウト設定(15秒)
+            // タイムアウト設定(35秒: GASコールドスタート対策)
             var isTimeout = false;
             var fallbackTimer = setTimeout(function () {
                 isTimeout = true;
                 onFailure(new Error("サーバーからの応答がタイムアウトしました。通信環境を確認するか、再度読み込んでください。"));
-            }, 15000);
+            }, 35000);
 
             try {
                 var params = 'api=getInitialData';
@@ -953,36 +970,17 @@
             PRODUCTS = data.products;
             USERS = data.users;
             RULES = data.rules;
-            window._isStripeTestMode = data.isStripeTestMode || false; // ★テストモードフラグをグローバルに保存
-            window._cachedAvailableTeams = data.availableTeams || []; // ★チームごとのStripe導入設定を保存
+            window._isStripeTestMode = data.isStripeTestMode || false;
+            window._cachedAvailableTeams = data.availableTeams || [];
+            window._cachedTeamPoints = data.teamPoints || 0;
 
-            // チーム関連設定（ロゴ等）の適用を待ってから画面を表示する
-            var settingsParams = 'api=getUserTeamSettings';
-            if (lineUserId) settingsParams += '&lineId=' + encodeURIComponent(lineUserId);
-            if (urlTeamCode) settingsParams += '&teamCode=' + encodeURIComponent(urlTeamCode);
+            // チーム設定を即座に適用（待たずにバックグラウンドで画像読み込み）
+            if (data.teamSettings) {
+                applyTeamSettings(data.teamSettings);
+            }
 
-            gasJsonpFetch(settingsParams)
-                .then(function(settings) {
-                    applyTeamSettings(settings);
-                    
-                    // ロゴ画像がある場合、画像のDL完了を待ってから画面を出す（より綺麗に見せるため）
-                    var logoImg = document.querySelector('.header-logo img');
-                    if (settings && settings.logoUrl && logoImg && !logoImg.complete) {
-                        logoImg.onload = function() {
-                            finalizeRender(data);
-                        };
-                        logoImg.onerror = function() {
-                            finalizeRender(data);
-                        };
-                    } else {
-                        // ロゴがない、または既にキャッシュ済みの場合は即座に表示
-                        finalizeRender(data);
-                    }
-                })
-                .catch(function(err) {
-                    console.error('Team settings fetch error', err);
-                    finalizeRender(data);
-                });
+            // 画像の読み込み完了を待たずに即座に注文画面を表示（超高速化）
+            finalizeRender(data);
         }
 
         function finalizeRender(data) {
@@ -1088,13 +1086,103 @@
             document.getElementById('loading').style.display = 'none';
         }
 
+        // ウェルカムヘッダーの描画（シンプルにお名前のみ表示）
+        function renderWelcomeHeader(userName) {
+            var existing = document.getElementById('welcomeMsg');
+            if (existing) existing.remove();
+
+            var welcomeDiv = document.createElement('div');
+            welcomeDiv.id = 'welcomeMsg';
+            welcomeDiv.style.textAlign = 'center';
+            welcomeDiv.style.padding = '15px 15px 10px';
+            welcomeDiv.style.fontSize = '18px';
+            welcomeDiv.style.fontWeight = 'bold';
+            welcomeDiv.style.color = 'var(--primary-color)';
+            welcomeDiv.innerText = 'こんにちは、' + userName + ' 選手';
+
+            var container = document.querySelector('.container');
+            container.insertBefore(welcomeDiv, container.firstChild);
+        }
+
+        // アスリートポイント進捗カードの描画（※正式決定まで非表示）
+        function renderPointCard(userObj) {
+            var ENABLE_POINT_CARD = false; // ★正式導入時に true に変更
+            if (!ENABLE_POINT_CARD) return;
+
+            var existing = document.getElementById('pointCardContainer');
+            if (existing) existing.remove();
+
+            if (!userObj) return;
+
+            var rawPoints = userObj.累計ポイント || userObj['累計ポイント'] || userObj.points || 0;
+            var points = Number(rawPoints) || 0;
+            var is25 = userObj['25pt特典付与済'] === true || String(userObj['25pt特典付与済']).trim() === 'TRUE' || String(userObj['25pt特典付与済']).trim() === '配布済';
+            var is50 = userObj['50pt特典付与済'] === true || String(userObj['50pt特典付与済']).trim() === 'TRUE' || String(userObj['50pt特典付与済']).trim() === '配布済';
+            var teamPoints = (typeof window._cachedTeamPoints !== 'undefined') ? window._cachedTeamPoints : 0;
+
+            var cardDiv = document.createElement('div');
+            cardDiv.id = 'pointCardContainer';
+            cardDiv.style.cssText = 'background: linear-gradient(135deg, #ffffff 0%, #fffcf5 100%); border: 1px solid #fed7aa; border-radius: 12px; padding: 12px 16px; margin: 0 auto 15px; box-shadow: 0 2px 8px rgba(252, 163, 17, 0.08); max-width: 570px;';
+
+            var targetMilestone = 25;
+            var targetRewardText = 'PayPay 200円';
+            var percent = 0;
+            var infoText = '';
+
+            if (is50 || points >= 50) {
+                targetMilestone = 50;
+                percent = 100;
+                infoText = '<span style="color:#16a34a; font-weight:bold;">🎉 50pt達成！PayPay 500円分 特典付与済</span>';
+            } else if (is25 || points >= 25) {
+                targetMilestone = 50;
+                targetRewardText = 'PayPay 500円';
+                var remain = Math.max(0, 50 - points);
+                percent = Math.min(100, Math.round(((points - 25) / 25) * 100));
+                infoText = '✅ 25pt獲得済！ 次の <strong>' + targetRewardText + '</strong> まで あと <strong style="color:#ea580c; font-size:15px;">' + remain + ' pt</strong>';
+            } else {
+                targetMilestone = 25;
+                targetRewardText = 'PayPay 200円';
+                var remain = Math.max(0, 25 - points);
+                percent = Math.min(100, Math.round((points / 25) * 100));
+                infoText = '次の <strong>' + targetRewardText + '</strong> まで あと <strong style="color:#ea580c; font-size:15px;">' + remain + ' pt</strong>';
+            }
+
+            var teamPointsHtml = '';
+            if (teamPoints > 0) {
+                teamPointsHtml = '<div style="margin-top:8px; padding-top:8px; border-top:1px dashed #fed7aa; display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#78350f;">' +
+                    '<span>🤝 <strong>チーム累計</strong></span>' +
+                    '<span style="font-weight:bold; color:#ea580c; font-size:13px;">' + teamPoints + ' pt</span>' +
+                    '</div>';
+            }
+
+            var html = '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">' +
+                '<div style="font-size:13px; font-weight:bold; color:#78350f;">🏅 アスリートポイント</div>' +
+                '<div style="font-size:18px; font-weight:900; color:#ea580c;"><span style="font-size:12px; font-weight:normal; color:#9a3412;">個人 </span>' + points + ' <span style="font-size:12px; font-weight:normal;">pt</span></div>' +
+                '</div>' +
+                '<div style="background:#f1f5f9; border-radius:10px; height:8px; overflow:hidden; margin-bottom:8px;">' +
+                '<div style="background:linear-gradient(90deg, #f97316 0%, #fca311 100%); width:' + percent + '%; height:100%; border-radius:10px; transition:width 0.4s ease;"></div>' +
+                '</div>' +
+                '<div style="font-size:11.5px; color:#64748b; text-align:center;">' + infoText + '</div>' +
+                teamPointsHtml;
+
+            cardDiv.innerHTML = html;
+
+            var container = document.querySelector('.container');
+            var welcome = document.getElementById('welcomeMsg');
+            if (welcome && welcome.nextSibling) {
+                container.insertBefore(cardDiv, welcome.nextSibling);
+            } else if (container) {
+                container.appendChild(cardDiv);
+            }
+        }
+
         // 紐付け済みユーザー表示（共通処理を関数化）
         function showBoundUserView(userName, userObj, teamSettings) {
             document.querySelector('.container').style.display = 'block';
             
-            // 注文不可ユーザーの判定 (空欄、または「不可」という文字を含む場合)
+            // 注文不可ユーザーの判定 (「不可」という文字を含む場合のみ制限)
             var dT = (userObj.DeliveryType || userObj.deliveryType || "").toString().trim();
-            var isRestricted = (!dT || dT.indexOf('不可') !== -1);
+            var isRestricted = (dT && dT.indexOf('不可') !== -1);
 
             if (isRestricted) {
                 document.querySelector('footer').style.display = 'none';
@@ -1105,18 +1193,8 @@
             
             document.querySelector('.user-select-area').style.display = 'none';
 
-            if (!document.getElementById('welcomeMsg')) {
-                var welcomeDiv = document.createElement('div');
-                welcomeDiv.id = 'welcomeMsg';
-                welcomeDiv.style.textAlign = 'center';
-                welcomeDiv.style.padding = '15px';
-                welcomeDiv.style.fontSize = '18px';
-                welcomeDiv.style.fontWeight = 'bold';
-                welcomeDiv.style.color = 'var(--primary-color)';
-                welcomeDiv.textContent = 'こんにちは、' + userName + ' 選手';
-                var container = document.querySelector('.container');
-                container.insertBefore(welcomeDiv, container.firstChild);
-            }
+            renderWelcomeHeader(userName);
+            renderPointCard(userObj);
 
             // 制限メッセージの表示
             if (isRestricted) {
@@ -1146,14 +1224,24 @@
                 var opt = document.createElement('option');
                 opt.value = userObj.UserID || userObj.userId;
                 opt.textContent = userName;
-                opt.dataset.deliveryType = userObj.DeliveryType || userObj.deliveryType || '';
+                opt.dataset.deliveryType = userObj.DeliveryType || userObj.deliveryType || userObj['プラン'] || userObj['配送プラン'] || userObj['コース'] || '';
                 opt.dataset.category = userObj.Category || userObj.category || '';
                 opt.selected = true;
                 userSelect.appendChild(opt);
             }
 
-            // ※ LINE IDの自動紐付けは登録フロー（setupUserRegistrationUI）側でのみ行う
-            // ここで自動紐付けすると、管理者がUsersシートからLINE_IDを削除しても書き戻されてしまうため無効化
+            // ★ LINE IDが取得できている場合は、Usersシートへ即座に自動登録（バックグラウンド実行）
+            if (lineUserId && userObj) {
+                var targetUid = userObj.UserID || userObj.userId || '';
+                var bindParams = 'api=bindLineIdToUser&userId=' + encodeURIComponent(targetUid) + '&userName=' + encodeURIComponent(userName) + '&lineId=' + encodeURIComponent(lineUserId);
+                gasJsonpFetch(bindParams)
+                    .then(function(bRes) {
+                        console.log("Auto-bind result:", bRes);
+                    })
+                    .catch(function(bErr) {
+                        console.warn("Auto-bind error:", bErr);
+                    });
+            }
 
             // 履歴モードが指定されている場合は、カレンダーを描画せずに直接履歴画面を表示
             if (urlMode === 'history') {
@@ -1501,48 +1589,62 @@
             }
 
             // --- カテゴリ・ユーザーデータの投入 ---
+            var validUsers = [];
             var cats = [];
             data.users.forEach(function (u) { 
                 var ut = (u.DeliveryType || "").toString().trim();
-                if (!ut || ut.indexOf('不可') !== -1) return; // 除外
-                if (cats.indexOf(u.Category) === -1) cats.push(u.Category); 
-            });
-            catSelect.innerHTML = '<option value="">カテゴリーを選択してください</option>';
-            cats.forEach(function (c) {
-                var op = document.createElement('option');
-                op.value = op.textContent = c;
-                catSelect.appendChild(op);
+                if (ut && ut.indexOf('不可') !== -1) return; // 「不可」が明記されている場合のみ除外
+                validUsers.push(u);
+                var c = (u.Category || "").toString().trim();
+                if (c && cats.indexOf(c) === -1) cats.push(c); 
             });
 
-            catSelect.onchange = function () {
-                var sel = this.value;
-                userGroup.style.display = sel ? 'block' : 'none';
-                if (kanaInputGroup) {
-                    kanaInputGroup.style.display = 'none';
-                    if (kanaInput) kanaInput.value = ''; // カテゴリ変更時は入力クリア
-                    if (oaLinkBtn) { oaLinkBtn.disabled = true; oaLinkBtn.style.opacity = '0.5'; }
-                }
+            // カテゴリーが2つ以上ある場合のみカテゴリー選択を表示
+            if (cats.length > 1) {
+                catGroup.style.display = 'block';
+                catSelect.innerHTML = '<option value="">カテゴリーを選択してください</option>';
+                cats.forEach(function (c) {
+                    var op = document.createElement('option');
+                    op.value = op.textContent = c;
+                    catSelect.appendChild(op);
+                });
 
-                if (sel) {
-                    userSelect.innerHTML = '<option value="">自分の名前を選択してください</option>';
-                    data.users.forEach(function (u) {
-                        var ut = (u.DeliveryType || "").toString().trim();
-                        if (u.Category === sel && ut && ut.indexOf('不可') === -1) {
-                            var op = document.createElement('option');
-                            op.value = u.UserID;
-                            op.textContent = u.Name;
-                            op.dataset.deliveryType = u.DeliveryType;
-                            op.dataset.category = u.Category;
-                            userSelect.appendChild(op);
-                        }
-                    });
-                }
-            };
+                catSelect.onchange = function () {
+                    var sel = this.value;
+                    userGroup.style.display = sel ? 'block' : 'none';
+                    if (kanaInputGroup) {
+                        kanaInputGroup.style.display = 'none';
+                        if (kanaInput) kanaInput.value = '';
+                        if (oaLinkBtn) { oaLinkBtn.disabled = true; oaLinkBtn.style.opacity = '0.5'; }
+                    }
 
-            // カテゴリーが1つだけなら自動選択
-            if (cats.length === 1) {
-                catSelect.value = cats[0];
-                catSelect.onchange();
+                    if (sel) {
+                        userSelect.innerHTML = '<option value="">自分の名前を選択してください</option>';
+                        validUsers.forEach(function (u) {
+                            if (String(u.Category || "").trim() === sel) {
+                                var op = document.createElement('option');
+                                op.value = u.UserID;
+                                op.textContent = u.Name;
+                                op.dataset.deliveryType = u.DeliveryType || u.deliveryType || u['プラン'] || u['配送プラン'] || u['コース'] || '';
+                                op.dataset.category = u.Category || '';
+                                userSelect.appendChild(op);
+                            }
+                        });
+                    }
+                };
+            } else {
+                // カテゴリーが空欄または1つの場合は、カテゴリー選択を隠して直接全ユーザーを表示
+                catGroup.style.display = 'none';
+                userGroup.style.display = 'block';
+                userSelect.innerHTML = '<option value="">自分の名前を選択してください</option>';
+                validUsers.forEach(function (u) {
+                    var op = document.createElement('option');
+                    op.value = u.UserID;
+                    op.textContent = u.Name;
+                    op.dataset.deliveryType = u.DeliveryType || u.deliveryType || u['プラン'] || u['配送プラン'] || u['コース'] || '';
+                    op.dataset.category = u.Category || '';
+                    userSelect.appendChild(op);
+                });
             }
 
             // 注文部品等は隠す
@@ -1556,18 +1658,7 @@
             document.querySelector('.container').style.display = 'block';
             document.querySelector('footer').style.display = 'block';
 
-            if (!document.getElementById('welcomeMsg')) {
-                var welcomeDiv = document.createElement('div');
-                welcomeDiv.id = 'welcomeMsg';
-                welcomeDiv.style.textAlign = 'center';
-                welcomeDiv.style.padding = '15px';
-                welcomeDiv.style.fontSize = '18px';
-                welcomeDiv.style.fontWeight = 'bold';
-                welcomeDiv.style.color = 'var(--primary-color)';
-                welcomeDiv.textContent = 'こんにちは、' + userName + ' 選手';
-                var container = document.querySelector('.container');
-                container.insertBefore(welcomeDiv, container.firstChild);
-            }
+            renderWelcomeHeader(userName);
 
             var savedBUser = localStorage.getItem('walpass_bound_user') ? JSON.parse(localStorage.getItem('walpass_bound_user')) : null;
             var targetUObj = null;
@@ -1581,8 +1672,20 @@
             }
             renderStripePromoBanner(targetUObj);
 
+            // ★ LINE IDが取得できている場合は、Usersシートへ即座に自動登録（バックグラウンド実行）
+            if (lineUserId && savedBUser) {
+                var bindParams = 'api=bindLineIdToUser&userId=' + encodeURIComponent(savedBUser.userId || '') + '&userName=' + encodeURIComponent(userName) + '&lineId=' + encodeURIComponent(lineUserId);
+                gasJsonpFetch(bindParams)
+                    .then(function(bRes) {
+                        console.log("Auto-bind result:", bRes);
+                    })
+                    .catch(function(bErr) {
+                        console.warn("Auto-bind error:", bErr);
+                    });
+            }
+
             var delType = savedBUser ? (savedBUser.deliveryType || "").toString().trim() : "";
-            var isRestricted = (!delType || delType.indexOf('不可') !== -1);
+            var isRestricted = (delType && delType.indexOf('不可') !== -1);
 
             if (isRestricted) {
                 document.getElementById('calendarContainer').innerHTML = '<div style="text-align:center; padding:20px; color:#c53030; font-weight:bold;">現在、注文機能は制限されています。</div>';
@@ -1616,27 +1719,33 @@
                 return;
             }
 
-            catSelect.innerHTML = '<option value="" disabled selected>カテゴリーを選択してください</option>';
-            catSelect.disabled = false;
-
-            // UsersシートのCategory列からユニークな値を抽出（DeliveryTypeが有効なユーザーのみ対象）
             var categories = [];
             for (var i = 0; i < USERS.length; i++) {
                 var dt = (USERS[i].DeliveryType || "").toString().trim();
-                if (!dt || dt.indexOf('不可') !== -1) continue; // 空欄や不可は完全に除外
+                if (dt && dt.indexOf('不可') !== -1) continue;
 
-                var cat = USERS[i].Category;
+                var cat = (USERS[i].Category || "").toString().trim();
                 if (cat && categories.indexOf(cat) === -1) {
                     categories.push(cat);
                 }
             }
 
-            for (var j = 0; j < categories.length; j++) {
-                var catName = categories[j];
-                var option = document.createElement('option');
-                option.value = catName;
-                option.textContent = catName;
-                catSelect.appendChild(option);
+            if (categories.length > 1) {
+                catSelect.innerHTML = '<option value="" disabled selected>カテゴリーを選択してください</option>';
+                catSelect.disabled = false;
+                for (var j = 0; j < categories.length; j++) {
+                    var catName = categories[j];
+                    var option = document.createElement('option');
+                    option.value = catName;
+                    option.textContent = catName;
+                    catSelect.appendChild(option);
+                }
+            } else {
+                // カテゴリーが1つ以下なら直接全部員を表示
+                var catLabel = document.querySelector('label[for="categorySelect"]');
+                if (catLabel) catLabel.style.display = 'none';
+                catSelect.style.display = 'none';
+                renderUserSelect(categories.length === 1 ? categories[0] : null);
             }
         }
 
@@ -1646,10 +1755,11 @@
             select.disabled = false;
             select.style.backgroundColor = '#fff';
 
-            // 選択されたカテゴリーに合致し、かつDeliveryTypeが有効なユーザーのみ抽出
             var filteredUsers = USERS.filter(function (user) {
                 var dt = (user.DeliveryType || "").toString().trim();
-                return user.Category == category && dt && dt.indexOf('不可') === -1;
+                if (dt && dt.indexOf('不可') !== -1) return false;
+                if (!category) return true; // カテゴリー指定なしなら全ユーザー
+                return String(user.Category || "").trim() === category;
             });
 
             if (filteredUsers.length === 0) {
@@ -1717,8 +1827,8 @@
 
             var deliveryType = (selectedOption.dataset.deliveryType || "").toString().trim();
             
-            if (!deliveryType || deliveryType.indexOf('不可') !== -1) {
-                container.innerHTML = '';
+            if (deliveryType && deliveryType.indexOf('不可') !== -1) {
+                container.innerHTML = '<div style="text-align:center; padding:20px; color:#c53030; font-weight:bold;">現在、注文機能は制限されています。</div>';
                 return;
             }
 
@@ -1816,18 +1926,28 @@
         }
 
         function getAllowedDates(deliveryType) {
-            if (!deliveryType) return [];
+            if (!RULES || RULES.length === 0) return [];
 
-            var rule = null;
-            for (var i = 0; i < RULES.length; i++) {
-                if (RULES[i].DeliveryType == deliveryType) {
-                    rule = RULES[i];
-                    break;
+            var matchedRules = [];
+            if (deliveryType) {
+                for (var i = 0; i < RULES.length; i++) {
+                    if (String(RULES[i].DeliveryType || "").trim() === String(deliveryType).trim()) {
+                        matchedRules.push(RULES[i]);
+                    }
                 }
             }
+            // マッチするルールがない、またはdeliveryTypeが空欄の場合はRULESの全ルールを採用
+            if (matchedRules.length === 0) {
+                matchedRules = RULES;
+            }
 
-            if (rule && rule.Dates) {
-                var datesRaw = rule.Dates;
+            var allRawDates = [];
+            matchedRules.forEach(function(r) {
+                if (r && r.Dates) allRawDates.push(r.Dates);
+            });
+
+            if (allRawDates.length > 0) {
+                var datesRaw = allRawDates.join(',');
 
                 // Dateオブジェクトの場合は文字列に変換
                 if (datesRaw instanceof Date) {
@@ -2300,9 +2420,69 @@
                     avgDetailsText = '（合計' + totalQty + '個 ÷ 配送' + totalDeliveryDays + '日 ＝ 1日平均' + roundedAvg + '個）';
                 }
 
+                // ★ 選手の「週N回プラン」チェック
+                var planCheckWarning = '';
+                var dTString = (deliveryType || "").toString();
+                var planMatch = dTString.match(/週\s*([0-9０-９])/);
+                if (planMatch) {
+                    var expectedWeeklyCount = parseInt(planMatch[1].replace(/[０-９]/g, function(s) { return String.fromCharCode(s.charCodeAt(0) - 0xFEE0); }));
+                    if (expectedWeeklyCount > 0) {
+                        var weeklyOrders = {};
+                        orders.forEach(function(o) {
+                            var d = new Date(o.date.replace(/-/g, '/'));
+                            if (!isNaN(d.getTime())) {
+                                var day = d.getDay();
+                                var diff = d.getDate() - day + (day === 0 ? -6 : 1); // 月曜日
+                                var monday = new Date(d);
+                                monday.setDate(diff);
+                                var weekKey = monday.getFullYear() + '/' + (monday.getMonth() + 1) + '/' + monday.getDate();
+                                weeklyOrders[weekKey] = (weeklyOrders[weekKey] || 0) + o.quantity;
+                            }
+                        });
+
+                        var weekKeys = Object.keys(weeklyOrders);
+                        var totalOrderedQty = 0;
+                        orders.forEach(function(o) { totalOrderedQty += o.quantity; });
+
+                        if (weekKeys.length <= 1) {
+                            if (totalOrderedQty < expectedWeeklyCount) {
+                                var shortQty = expectedWeeklyCount - totalOrderedQty;
+                                showModalAsync('【注文個数が不足しています】\n' + userName + ' 選手は「週' + expectedWeeklyCount + '回プラン」に設定されています。\n現在選択されている注文は 合計 ' + totalOrderedQty + '個 です。\n\nあと ' + shortQty + '個 のご注文をお願いいたします。🙇‍♂️', 'alert');
+                                return;
+                            } else if (totalOrderedQty > expectedWeeklyCount) {
+                                var overQty = totalOrderedQty - expectedWeeklyCount;
+                                planCheckWarning = '【注文個数のご確認】\n' + userName + ' 選手は「週' + expectedWeeklyCount + '回プラン」に設定されていますが、現在選択されている注文は 合計 ' + totalOrderedQty + '個（+' + overQty + '個）です。\n押し間違い等はございませんか？\n\n';
+                            }
+                        } else {
+                            var shortIssues = [];
+                            var overIssues = [];
+                            weekKeys.forEach(function(wKey) {
+                                var count = weeklyOrders[wKey];
+                                var shortWeek = wKey.split('/').slice(1).join('/');
+                                if (count < expectedWeeklyCount) {
+                                    var diff = expectedWeeklyCount - count;
+                                    shortIssues.push('・' + shortWeek + 'の週：現在 ' + count + '個（あと ' + diff + '個 不足）');
+                                } else if (count > expectedWeeklyCount) {
+                                    var diff = count - expectedWeeklyCount;
+                                    overIssues.push('・' + shortWeek + 'の週：現在 ' + count + '個（' + diff + '個 多いご注文）');
+                                }
+                            });
+
+                            if (shortIssues.length > 0) {
+                                showModalAsync('【注文個数が不足している週があります】\n' + userName + ' 選手は「週' + expectedWeeklyCount + '回プラン」に設定されています。\n\n' + shortIssues.join('\n') + '\n\n各週 ' + expectedWeeklyCount + '個 になるよう、追加のご注文をお願いいたします。🙇‍♂️', 'alert');
+                                return;
+                            } else if (overIssues.length > 0) {
+                                planCheckWarning = '【注文個数のご確認】\n' + userName + ' 選手は「週' + expectedWeeklyCount + '回プラン」に設定されていますが、以下の週で多く注文されています：\n\n' + overIssues.join('\n') + '\n\n押し間違い等はございませんか？\n\n';
+                            }
+                        }
+                    }
+                }
+
                 // 日毎の個数チェック (1日に2個以上あれば警告)
                 var confirmMsg = '';
-                if (applicablePrice !== null) {
+                if (planCheckWarning) {
+                    confirmMsg = planCheckWarning + 'この内容で注文を確定しますか？';
+                } else if (applicablePrice !== null) {
                     confirmMsg = '適用単価は ' + applicablePrice + '円となります。' + avgDetailsText + '\nこの内容で注文を確定しますか？';
                 } else {
                     confirmMsg = orders.length + '件の注文を確定しますか？';
@@ -2316,13 +2496,12 @@
                         priceText = '\n\nよろしいですか？';
                     }
                     
-                    // 「平均2個以上」という条件と混ざって混乱するのを防ぐため、
-                    // 平均単価のチームでは、誤操作チェックの表現を「複数個（2個以上）」にマイルド化します
                     var warningTitle = (applicablePrice !== null) ? 
                         '【確認】以下の日付で複数個（2個以上）の注文があります。押し間違いがないかご確認ください：\n' :
                         '【確認】以下の日付で2個以上の注文があります：\n';
 
-                    confirmMsg = warningTitle +
+                    var basePlanText = planCheckWarning ? planCheckWarning + '\n' : '';
+                    confirmMsg = basePlanText + warningTitle +
                         multipleOrderDates.join('\n') +
                         priceText;
                 }
@@ -2373,16 +2552,32 @@
                         new Promise(function (resolveLastChance) {
                             if (lineUserId) {
                                 resolveLastChance();
-                            } else if (typeof liff !== 'undefined' && liff.isLoggedIn && liff.isLoggedIn()) {
-                                liff.getProfile().then(function (p) {
-                                    if (p && p.userId) lineUserId = p.userId;
-                                    resolveLastChance();
-                                }).catch(function (e) {
-                                    resolveLastChance();
-                                });
-                            } else {
-                                resolveLastChance();
+                                return;
                             }
+                            if (typeof liff !== 'undefined') {
+                                try {
+                                    var ctx = liff.getContext();
+                                    if (ctx && ctx.userId) lineUserId = ctx.userId;
+                                } catch (e) { }
+
+                                try {
+                                    if (!lineUserId && liff.getDecodedIDToken) {
+                                        var dec = liff.getDecodedIDToken();
+                                        if (dec && dec.sub) lineUserId = dec.sub;
+                                    }
+                                } catch (e) { }
+
+                                if (!lineUserId && liff.isLoggedIn && liff.isLoggedIn()) {
+                                    liff.getProfile().then(function (p) {
+                                        if (p && p.userId) lineUserId = p.userId;
+                                        resolveLastChance();
+                                    }).catch(function (e) {
+                                        resolveLastChance();
+                                    });
+                                    return;
+                                }
+                            }
+                            resolveLastChance();
                         }).then(function () {
                             // ロード画面も出す
                             document.getElementById('loading').style.display = 'flex';
