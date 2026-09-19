@@ -2041,16 +2041,24 @@ function applyRichMenusToAllUsers() {
     var colAppliedMenuId = findColIndex(headers, '適用メニューID');
 
     if (colLineId === -1 || colTeamCode === -1) {
-        ui.alert("列定義が不足しています。");
+        ui.alert("列定義が不足しています。（LINE_ID または チーム記号 列が見つかりません）");
         return;
     }
 
-    // 「適用メニューID」列が存在しない場合は、Usersシートの右端に自動でヘッダーを作成する
+    // 「リッチメニュー状況」列が存在しない場合は、Usersシートの右端に自動作成
+    if (colStatus === -1) {
+        var lastCol = usersSheet.getLastColumn();
+        usersSheet.getRange(1, lastCol + 1).setValue('リッチメニュー状況');
+        headers.push('リッチメニュー状況');
+        colStatus = lastCol;
+    }
+
+    // 「適用メニューID」列が存在しない場合は、Usersシートの右端に自動作成
     if (colAppliedMenuId === -1) {
         var lastCol = usersSheet.getLastColumn();
         usersSheet.getRange(1, lastCol + 1).setValue('適用メニューID');
         headers.push('適用メニューID');
-        colAppliedMenuId = lastCol; // 新しい列インデックス(0-indexed)
+        colAppliedMenuId = lastCol;
     }
 
     // 高速化：設定を一括取得
