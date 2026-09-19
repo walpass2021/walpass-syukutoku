@@ -1979,15 +1979,34 @@ function createApiRichMenus() {
         var driveId = String(data[i][colD]||"").trim();
         if (team && driveId && !menuId) {
             console.log("Creating menu for " + team);
+            var scriptProps = PropertiesService.getScriptProperties().getProperties();
+            var liffId = (scriptProps['LIFF_ID'] || scriptProps['liff_id'] || scriptProps['LiffId'] || scriptProps['liffId'] || "2011664893-Ei6o797M").trim();
+            var liffUrl = "https://liff.line.me/" + liffId + "?team=" + team;
+
             var areas = []; var gridW = [833, 834, 833]; var gridH = 843;
-            var liffUrl = "https://liff.line.me/2009233341-VFgBMdDu?team=" + team;
             for (var r=0; r<2; r++) {
                for (var c=0; c<3; c++) {
-                   var url = (btnCols[r*3+c] !== -1) ? String(data[i][btnCols[r*3+c]]||"").trim() : "";
+                   var btnVal = (btnCols[r*3+c] !== -1) ? String(data[i][btnCols[r*3+c]]||"").trim() : "";
                    var xOffset = 0; for (var k=0; k<c; k++) xOffset += gridW[k];
+
+                   var actionObj;
+                   if (btnVal) {
+                       if (/^https?:\/\//i.test(btnVal) || /^line:\/\//i.test(btnVal) || /^tel:/i.test(btnVal)) {
+                           // URLアクション
+                           actionObj = { "type": "uri", "uri": btnVal };
+                       } else {
+                           // テキスト送信アクション（例：「ポイント」「マイポイント」など）
+                           var cleanText = btnVal.replace(/^(msg:|text:|メッセージ:)/i, '').trim();
+                           actionObj = { "type": "message", "text": cleanText || "ポイント" };
+                       }
+                   } else {
+                       // 未設定時はデフォルトのLIFF注文画面
+                       actionObj = { "type": "uri", "uri": liffUrl };
+                   }
+
                    areas.push({
                        "bounds": { "x": xOffset, "y": r*gridH, "width": gridW[c], "height": gridH },
-                       "action": { "type": "uri", "uri": url || liffUrl }
+                       "action": actionObj
                    });
                }
             }
