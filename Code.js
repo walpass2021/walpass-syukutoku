@@ -996,11 +996,19 @@ function submitOrders(orderData) {
             const usersData = getDataFromSheet(usersSheet);
             for (let i = 0; i < usersData.length; i++) {
                 const u = usersData[i];
-                if (String(u['Name']).trim() === String(userName).trim() ||
-                    (lineId && String(u['LINE_ID'] || u['LINE ID'] || "").trim() === String(lineId).trim())) {
-                    category = u['Category'] || category;
-                    userId = u['UserID'] || userId;
-                    userUnitPrice = Number(u['単価'] || u['単価']) || 0;
+                var uName = String(u['Name'] || u['選手名'] || u['氏名'] || u['お名前'] || "").trim();
+                var uLineIds = String(u['LINE_ID'] || u['LINE ID'] || "").replace(/，/g, ",").split(',').map(function(s) { return s.trim(); });
+                var uUid = String(u['UserID'] || u['ユーザーID'] || u['選手ID'] || u['ID'] || "").trim();
+
+                var isMatch = false;
+                if (userName && uName && uName === String(userName).trim()) isMatch = true;
+                if (lineId && uLineIds.indexOf(String(lineId).trim()) !== -1) isMatch = true;
+                if (userId && uUid && uUid === String(userId).trim()) isMatch = true;
+
+                if (isMatch) {
+                    category = u['Category'] || u['カテゴリー'] || category || "";
+                    userId = uUid || userId || "";
+                    userUnitPrice = Number(u['単価'] || u['Price'] || u['金額'] || 0);
                     break;
                 }
             }
