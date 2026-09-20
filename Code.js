@@ -558,6 +558,23 @@ function doGet(e) {
                 var lid = e.parameter.lineId || '';
                 var uname = e.parameter.userName || '';
                 result = bindLineIdToUser(uid, lid, uname);
+            } else if (action === 'getCalendarData') {
+                var calId = e.parameter.calendarId || null;
+                var teamCode = e.parameter.teamCode || null;
+                var teamSettings = getUserTeamSettings(null, teamCode);
+                if (!calId && teamSettings && teamSettings.calendarId) {
+                    calId = teamSettings.calendarId;
+                }
+                var events = [];
+                if (calId) {
+                    events = getCalendarEvents(calId);
+                }
+                result = {
+                    success: true,
+                    teamSettings: teamSettings,
+                    calendarId: calId,
+                    events: events
+                };
             } else if (action === 'getCalendarEvents') {
                 var calId = e.parameter.calendarId || null;
                 result = getCalendarEvents(calId);
