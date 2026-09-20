@@ -237,15 +237,25 @@ function doPost(e) {
                 var normKeyword = String(text || "").trim().toLowerCase().replace(/[\s　]/g, '');
                 var isPointQuery = /^(ポイント|pt|マイポイント|ポイント確認|何ポイント|ポイント数|保有ポイント)$/.test(normKeyword);
 
+                // ポイント交換申請のテキスト直接入力判定（例:「25pt交換申請」「50pt交換申請」）
+                var isClaim25Text = /^(25pt交換(申請)?|25ポイント交換(申請)?|25pt交換を申請する)$/i.test(normKeyword);
+                var isClaim50Text = /^(50pt交換(申請)?|50ポイント交換(申請)?|50pt交換を申請する)$/i.test(normKeyword);
+
+                if (isClaim25Text) {
+                    handlePointClaimRequest(lineId, 25, replyToken);
+                    return;
+                } else if (isClaim50Text) {
+                    handlePointClaimRequest(lineId, 50, replyToken);
+                    return;
+                }
+
                 if (isPointQuery && usersSheet) {
                     var uLastRow = usersSheet.getLastRow();
                     if (uLastRow >= 2) {
                         var uHeaders = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
-                        var colName = findColIndex(uHeaders, 'Name') !== -1 ? findColIndex(uHeaders, 'Name') : findColIndex(uHeaders, '名前');
+                        var colName = findColIndex(uHeaders, 'Name') !== -1 ? findColIndex(uHeaders, 'Name') : (findColIndex(uHeaders, '選手名') !== -1 ? findColIndex(uHeaders, '選手名') : findColIndex(uHeaders, '名前'));
                         var colLineId = findColIndex(uHeaders, 'LINE_ID') !== -1 ? findColIndex(uHeaders, 'LINE_ID') : findColIndex(uHeaders, 'LINE ID');
-                        var colPoints = findColIndex(uHeaders, '累計ポイント');
-                        var col25Given = findColIndex(uHeaders, '25pt特典付与済');
-                        var col50Given = findColIndex(uHeaders, '50pt特典付与済');
+                        var colPoints = findColIndex(uHeaders, '累計ポイント') !== -1 ? findColIndex(uHeaders, '累計ポイント') : findColIndex(uHeaders, '保有ポイント');
                         var colTeam = findColIndex(uHeaders, 'チーム記号');
 
                         var uData = usersSheet.getRange(2, 1, uLastRow - 1, uHeaders.length).getValues();
@@ -257,8 +267,6 @@ function doPost(e) {
                                 foundUser = {
                                     name: colName !== -1 ? String(uData[ui][colName] || "").trim() : "選手",
                                     points: colPoints !== -1 ? Number(uData[ui][colPoints]) || 0 : 0,
-                                    is25: col25Given !== -1 ? (uData[ui][col25Given] === true || String(uData[ui][col25Given]).trim() === "TRUE") : false,
-                                    is50: col50Given !== -1 ? (uData[ui][col50Given] === true || String(uData[ui][col50Given]).trim() === "TRUE") : false,
                                     teamCode: colTeam !== -1 ? String(uData[ui][colTeam] || "").trim() : ""
                                 };
                                 break;
@@ -266,48 +274,7 @@ function doPost(e) {
                         }
 
                         if (foundUser && replyToken) {
-                            var teamPoints = 0;
-                            try {
-                                var menuSheet = ss.getSheetByName('メニュー設定');
-                                if (menuSheet && foundUser.teamCode) {
-                                    var mHeaders = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
-                                    var mColTeam = findColIndex(mHeaders, 'チーム記号');
-                                    var mColTeamPts = findColIndex(mHeaders, 'チーム累計ポイント');
-                                    if (mColTeamPts === -1) mColTeamPts = findColIndex(mHeaders, 'チームポイント');
-                                    if (mColTeam !== -1 && mColTeamPts !== -1) {
-                                        var mData = menuSheet.getRange(2, 1, menuSheet.getLastRow() - 1, menuSheet.getLastColumn()).getValues();
-                                        for (var mi = 0; mi < mData.length; mi++) {
-                                            if (String(mData[mi][mColTeam] || "").trim() === foundUser.teamCode) {
-                                                teamPoints = Number(mData[mi][mColTeamPts]) || 0;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            } catch (e) {}
-
-                            var pMsg = "⚽ " + foundUser.name + " 選手のアスリートポイント\n\n";
-                            pMsg += "【あなたの保有ポイント】\n👉 " + foundUser.points + " pt\n\n";
-
-                            if (!foundUser.is25) {
-                                var to25 = Math.max(0, 25 - foundUser.points);
-                                pMsg += "🎁 25pt特典(PayPay 200円)：あと " + to25 + " pt\n";
-                            } else {
-                                pMsg += "🎁 25pt特典(PayPay 200円)：✅ 獲得済！\n";
-                            }
-
-                            if (!foundUser.is50) {
-                                var to50 = Math.max(0, 50 - foundUser.points);
-                                pMsg += "🏆 50pt特典(PayPay 500円)：あと " + to50 + " pt\n\n";
-                            } else {
-                                pMsg += "🏆 50pt特典(PayPay 500円)：✅ 獲得済！\n\n";
-                            }
-
-                            pMsg += "━━━━━━━━━━━━\n";
-                            pMsg += "🤝 チーム全体の累計： " + teamPoints + " pt\n";
-                            pMsg += "━━━━━━━━━━━━\n\n";
-                            pMsg += "※パン1個のご注文につき 選手に1pt / チームに0.5pt が貯まります！";
-                            replyLineTextMessage(replyToken, pMsg);
+                            sendPointQueryReply(replyToken, foundUser);
                             return;
                         } else if (replyToken) {
                             replyLineTextMessage(replyToken, "お名前の登録がまだ完了していません。\nスプレッドシートに登録されているお名前（フルネーム）を送信してください。");
@@ -399,6 +366,16 @@ function doPost(e) {
                         }
                     }
                 }
+            } else if (event.type === "postback") {
+                var pData = String(event.postback.data || "").trim();
+                var lineId = event.source.userId;
+                var replyToken = event.replyToken;
+
+                if (pData.indexOf("action=claim_points") !== -1) {
+                    var matchPts = pData.match(/points=(\d+)/);
+                    var pts = matchPts ? parseInt(matchPts[1], 10) : 25;
+                    handlePointClaimRequest(lineId, pts, replyToken);
+                }
             }
         });
 
@@ -411,17 +388,245 @@ function doPost(e) {
 }
 
 /**
- * LINE Messaging API 応答メッセージ送信 (Reply)
+ * ポイント照会時の返信（残高表示＋申請ボタン）
  */
-function replyLineTextMessage(replyToken, text) {
+function sendPointQueryReply(replyToken, userObj) {
+    var points = Number(userObj.points) || 0;
+    var name = userObj.name || "選手";
+
+    var textMsg = "⚽ " + name + " 選手のアスリートポイント\n\n" +
+        "■ 現在の保有ポイント\n👉 " + points + " pt\n\n" +
+        "【特典交換コース】\n" +
+        "・25 pt ➔ PayPay 200円分\n" +
+        "・50 pt ➔ PayPay 500円分\n\n" +
+        "※パン1個のご注文につき 1pt 貯まります！";
+
+    var quickReplyItems = [];
+    if (points >= 25) {
+        quickReplyItems.push({
+            "type": "action",
+            "action": {
+                "type": "postback",
+                "label": "🎁 25pt交換を申請する",
+                "data": "action=claim_points&points=25",
+                "displayText": "25pt交換を申請します"
+            }
+        });
+    }
+    if (points >= 50) {
+        quickReplyItems.push({
+            "type": "action",
+            "action": {
+                "type": "postback",
+                "label": "🏆 50pt交換を申請する",
+                "data": "action=claim_points&points=50",
+                "displayText": "50pt交換を申請します"
+            }
+        });
+    }
+
+    if (points < 25) {
+        var to25 = 25 - points;
+        textMsg += "\n\n💡 あと " + to25 + " pt でPayPay 200円分と交換できます！";
+    }
+
+    var messagePayload = {
+        type: 'text',
+        text: textMsg
+    };
+
+    if (quickReplyItems.length > 0) {
+        messagePayload.quickReply = {
+            items: quickReplyItems
+        };
+    }
+
+    replyLineMessage(replyToken, messagePayload);
+}
+
+/**
+ * ポイント交換申請の受付・ポイント減算・シート記録・管理者通知
+ */
+function handlePointClaimRequest(lineId, targetPoints, replyToken) {
+    var lock = LockService.getScriptLock();
+    var hasLock = false;
+    try {
+        hasLock = lock.tryLock(30000);
+        if (!hasLock) {
+            replyLineTextMessage(replyToken, "現在アクセスが集中しています。恐れ入りますが、少し時間をおいて再度お試しください。");
+            return;
+        }
+
+        var ss = SpreadsheetApp.getActiveSpreadsheet();
+        var usersSheet = ss.getSheetByName('Users');
+        if (!usersSheet) {
+            replyLineTextMessage(replyToken, "システムエラー: Usersシートが見つかりません。");
+            return;
+        }
+
+        var lastRow = usersSheet.getLastRow();
+        var lastCol = usersSheet.getLastColumn();
+        var headers = usersSheet.getRange(1, 1, 1, lastCol).getValues()[0];
+
+        var colUserID = findColIndex(headers, 'UserID') !== -1 ? findColIndex(headers, 'UserID') : findColIndex(headers, 'ユーザーID');
+        var colName = findColIndex(headers, 'Name') !== -1 ? findColIndex(headers, 'Name') : (findColIndex(headers, '選手名') !== -1 ? findColIndex(headers, '選手名') : findColIndex(headers, '名前'));
+        var colLineId = findColIndex(headers, 'LINE_ID') !== -1 ? findColIndex(headers, 'LINE_ID') : findColIndex(headers, 'LINE ID');
+        var colPoints = findColIndex(headers, '累計ポイント') !== -1 ? findColIndex(headers, '累計ポイント') : findColIndex(headers, '保有ポイント');
+        var colTeam = findColIndex(headers, 'チーム記号');
+
+        var data = usersSheet.getRange(2, 1, Math.max(lastRow - 1, 1), lastCol).getValues();
+        var targetRowIdx = -1;
+        var foundUser = null;
+
+        for (var i = 0; i < data.length; i++) {
+            var sLine = colLineId !== -1 ? String(data[i][colLineId] || "") : "";
+            if (sLine && sLine.indexOf(lineId) !== -1) {
+                targetRowIdx = i;
+                foundUser = {
+                    userId: colUserID !== -1 ? String(data[i][colUserID] || "").trim() : "",
+                    name: colName !== -1 ? String(data[i][colName] || "").trim() : "選手",
+                    points: colPoints !== -1 ? Number(data[i][colPoints]) || 0 : 0,
+                    teamCode: colTeam !== -1 ? String(data[i][colTeam] || "").trim() : ""
+                };
+                break;
+            }
+        }
+
+        if (targetRowIdx === -1 || !foundUser) {
+            replyLineTextMessage(replyToken, "ユーザー情報が確認できませんでした。\nまずはお名前の登録をお願いいたします。");
+            return;
+        }
+
+        if (foundUser.points < targetPoints) {
+            replyLineTextMessage(replyToken, "⚠️ 保有ポイントが不足しています。\n\n・現在の保有ポイント: " + foundUser.points + " pt\n・必要ポイント: " + targetPoints + " pt\n\nパンをご注文いただくとポイントが貯まります！");
+            return;
+        }
+
+        // ポイント減算
+        var newPoints = Math.max(0, foundUser.points - targetPoints);
+        if (colPoints !== -1) {
+            usersSheet.getRange(targetRowIdx + 2, colPoints + 1).setValue(newPoints);
+            SpreadsheetApp.flush();
+        }
+
+        // チーム名の取得
+        var teamDisplayName = foundUser.teamCode;
+        var menuSheet = ss.getSheetByName('メニュー設定');
+        if (menuSheet && foundUser.teamCode) {
+            var mHeaders = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
+            var mColTeam = findColIndex(mHeaders, 'チーム記号');
+            var mColTeamName = findColIndex(mHeaders, 'チーム名');
+            if (mColTeam !== -1 && mColTeamName !== -1 && menuSheet.getLastRow() >= 2) {
+                var mData = menuSheet.getRange(2, 1, menuSheet.getLastRow() - 1, menuSheet.getLastColumn()).getValues();
+                for (var mi = 0; mi < mData.length; mi++) {
+                    if (String(mData[mi][mColTeam] || "").trim() === foundUser.teamCode) {
+                        var tName = String(mData[mi][mColTeamName] || "").trim();
+                        if (tName) teamDisplayName = tName + " (" + foundUser.teamCode + ")";
+                        break;
+                    }
+                }
+            }
+        }
+
+        var rewardAmount = (targetPoints === 25) ? 200 : (targetPoints === 50 ? 500 : targetPoints * 10);
+        var claimTitle = targetPoints + "pt 交換（PayPay " + rewardAmount + "円分）";
+        var nowStr = Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyy/MM/dd HH:mm");
+
+        // ポイント交換申請シートへの記録
+        var claimSheet = ss.getSheetByName('ポイント交換申請');
+        if (!claimSheet) {
+            claimSheet = ss.insertSheet('ポイント交換申請');
+            var cHeaders = [
+                "申請日時", "チーム", "UserID", "選手名", "LINE_ID", 
+                "交換ポイント", "申請内容", "交換後保有ポイント", "ステータス", "PayPay受取URL", "完了日時"
+            ];
+            claimSheet.getRange(1, 1, 1, cHeaders.length).setValues([cHeaders]);
+            claimSheet.setFrozenRows(1);
+        }
+
+        claimSheet.appendRow([
+            nowStr, teamDisplayName, foundUser.userId, foundUser.name, lineId,
+            targetPoints + "pt", claimTitle, newPoints + "pt", "申請中", "", ""
+        ]);
+        SpreadsheetApp.flush();
+
+        // 選手への受付完了メッセージ
+        var playerReplyMsg = "✅ ポイント交換申請を受け付けました！\n\n" +
+            "・選手名: " + foundUser.name + " 選手\n" +
+            "・申請内容: " + claimTitle + "\n" +
+            "・交換後の保有ポイント: " + newPoints + " pt\n\n" +
+            "管理者にて確認後、こちらのトークへPayPay受取リンクをお届けいたします。少々お待ちください！";
+        replyLineTextMessage(replyToken, playerReplyMsg);
+
+        // 管理者へのLINE通知
+        var adminLineId = getAdminLineId(ss);
+        if (adminLineId) {
+            var adminNoticeMsg = "📢【ポイント交換申請が届きました】\n" +
+                "・選手名: " + foundUser.name + " 選手\n" +
+                "・チーム: " + teamDisplayName + "\n" +
+                "・申請内容: " + claimTitle + "\n" +
+                "・交換後の保有ポイント: " + newPoints + " pt\n" +
+                "・申請日時: " + nowStr;
+            sendLinePushMessage(adminLineId, adminNoticeMsg);
+        } else {
+            console.log("Admin LINE ID not configured yet. Notification skipped.");
+        }
+
+    } catch (e) {
+        console.error("handlePointClaimRequest error:", e);
+        if (replyToken) {
+            replyLineTextMessage(replyToken, "申請処理中にエラーが発生しました: " + String(e));
+        }
+    } finally {
+        if (hasLock) {
+            lock.releaseLock();
+        }
+    }
+}
+
+/**
+ * 管理者LINE IDの解決
+ */
+function getAdminLineId(ss) {
+    var props = PropertiesService.getScriptProperties().getProperties();
+    if (props['ADMIN_LINE_ID']) return String(props['ADMIN_LINE_ID']).trim();
+    if (props['admin_line_id']) return String(props['admin_line_id']).trim();
+
+    if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+    var menuSheet = ss.getSheetByName('メニュー設定');
+    if (menuSheet) {
+        var lastRow = menuSheet.getLastRow();
+        if (lastRow >= 2) {
+            var headers = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
+            var colAdmin = findColIndex(headers, '管理者LINE_ID');
+            if (colAdmin === -1) colAdmin = findColIndex(headers, '管理者LINE ID');
+            if (colAdmin === -1) colAdmin = findColIndex(headers, '管理者LINEID');
+            if (colAdmin === -1) colAdmin = findColIndex(headers, '通知先LINE_ID');
+
+            if (colAdmin !== -1) {
+                var data = menuSheet.getRange(2, colAdmin + 1, lastRow - 1, 1).getValues();
+                for (var i = 0; i < data.length; i++) {
+                    var val = String(data[i][0] || "").trim();
+                    if (val) return val;
+                }
+            }
+        }
+    }
+    return "";
+}
+
+/**
+ * LINE Push メッセージ送信 (管理者通知用)
+ */
+function sendLinePushMessage(toLineId, text) {
     try {
         var props = PropertiesService.getScriptProperties().getProperties();
         var channelToken = (props['CHANNEL_ACCESS_TOKEN'] || props['channel_access_token'] || props['ChannelAccessToken'] || "").trim();
-        if (!channelToken || !replyToken) return;
+        if (!channelToken || !toLineId) return;
 
-        var url = 'https://api.line.me/v2/bot/message/reply';
+        var url = 'https://api.line.me/v2/bot/message/push';
         var payload = {
-            replyToken: replyToken,
+            to: toLineId,
             messages: [{ type: 'text', text: text }]
         };
 
@@ -435,8 +640,44 @@ function replyLineTextMessage(replyToken, text) {
             muteHttpExceptions: true
         });
     } catch (e) {
-        console.error("replyLineTextMessage error:", e);
+        console.error("sendLinePushMessage error:", e);
     }
+}
+
+/**
+ * LINE Messaging API 応答メッセージ送信 (オブジェクト対応)
+ */
+function replyLineMessage(replyToken, messagePayload) {
+    try {
+        var props = PropertiesService.getScriptProperties().getProperties();
+        var channelToken = (props['CHANNEL_ACCESS_TOKEN'] || props['channel_access_token'] || props['ChannelAccessToken'] || "").trim();
+        if (!channelToken || !replyToken) return;
+
+        var url = 'https://api.line.me/v2/bot/message/reply';
+        var payload = {
+            replyToken: replyToken,
+            messages: Array.isArray(messagePayload) ? messagePayload : [messagePayload]
+        };
+
+        UrlFetchApp.fetch(url, {
+            method: 'post',
+            headers: {
+                'Content-Type': 'application/json; charset=UTF-8',
+                'Authorization': 'Bearer ' + channelToken
+            },
+            payload: JSON.stringify(payload),
+            muteHttpExceptions: true
+        });
+    } catch (e) {
+        console.error("replyLineMessage error:", e);
+    }
+}
+
+/**
+ * LINE Messaging API 応答テキストメッセージ送信 (Reply)
+ */
+function replyLineTextMessage(replyToken, text) {
+    replyLineMessage(replyToken, { type: 'text', text: text });
 }
 
 /**
