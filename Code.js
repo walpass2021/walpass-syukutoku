@@ -1073,8 +1073,9 @@ function submitOrders(orderData) {
             });
         }
 
+        var deletedCount = 0;
         if (newRows.length > 0) {
-            // 上書き保存（同日注文の削除）
+            // 上書き保存（同日注文の削除と過去ポイントの差し引き）
             if (orderData.isOverwrite === true || orderData.isOverwrite === "true") {
                 var overwriteDates = newRows.map(function(row) {
                     return normalizeDateStringForGAS(row[4]);
@@ -1086,10 +1087,12 @@ function submitOrders(orderData) {
                     var colUserID = findColIndex(headers, 'UserID');
                     var colUserName = findColIndex(headers, 'UserName');
                     var colOrderDate = findColIndex(headers, 'OrderDate');
+                    var colQuantity = findColIndex(headers, 'Quantity') !== -1 ? findColIndex(headers, 'Quantity') : findColIndex(headers, '個数');
 
                     var idxUserID = colUserID !== -1 ? colUserID : 2; 
                     var idxUserName = colUserName !== -1 ? colUserName : 3; 
                     var idxOrderDate = colOrderDate !== -1 ? colOrderDate : 4; 
+                    var idxQuantity = colQuantity !== -1 ? colQuantity : 7;
 
                     var allRowsData = ordersSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
 
@@ -1118,6 +1121,8 @@ function submitOrders(orderData) {
                         if (userMatch) {
                             var rowDateStr = normalizeDateStringForGAS(rowDateVal);
                             if (overwriteDates.indexOf(rowDateStr) !== -1) {
+                                var rowQty = Number(rowValues[idxQuantity]) || 0;
+                                deletedCount += rowQty;
                                 ordersSheet.deleteRow(r);
                             }
                         }
@@ -1138,6 +1143,9 @@ function submitOrders(orderData) {
         for (var k = 0; k < newRows.length; k++) {
             totalOrderedCount += (Number(newRows[k][7]) || 0);
         }
+
+        // 差分ポイント（上書きの場合は前回分を差し引いた純増減分のみ加算）
+        var netPointDifference = totalOrderedCount - deletedCount;
 
         // ユーザー情報の補完とリッチメニュー適用
         var effectiveLineId = lineId;
@@ -1214,9 +1222,9 @@ function submitOrders(orderData) {
         }
 
         // === ★ポイント加算＆PayPay特典マイルストーン判定・自動Push送信 ===
-        if (totalOrderedCount > 0) {
+        if (netPointDifference !== 0) {
             try {
-                var pointResult = processUserPoints(userId, userName, effectiveLineId, totalOrderedCount);
+                var pointResult = processUserPoints(userId, userName, effectiveLineId, netPointDifference);
                 response.pointResult = pointResult;
                 console.log("Point processed successfully:", pointResult);
             } catch (pointErr) {
@@ -1227,6 +1235,7 @@ function submitOrders(orderData) {
         response.success = true;
         response.count = newRows.length;
         response.totalOrderedCount = totalOrderedCount;
+        response.netPointDifference = netPointDifference;
         return JSON.stringify(response);
 
     } catch (e) {
@@ -1273,7 +1282,7 @@ function initPayPayStockSheet() {
  * @param {string} userId - ユーザーID
  * @param {string} userName - ユーザー名
  * @param {string} lineId - LINE ID
- * @param {number} addedPoints - 今回加算されるポイント（注文個数）
+ * @param {number} addedPoints - 今回加算されるポイント（純増減個数）
  */
 function processUserPoints(userId, userName, lineId, addedPoints) {
     var lock = LockService.getScriptLock();
@@ -1340,13 +1349,12 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
         if (needHeaderUpdate) {
             usersSheet.getRange(1, 1, 1, newHeaders.length).setValues([newHeaders]);
             SpreadsheetApp.flush();
-            lastCol = newHeaders.length;
             headers = newHeaders;
         }
 
-        // 対象ユーザーの行を特定
-        var allData = usersSheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+        var allData = usersSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
         var targetRowIdx = -1;
+
         for (var i = 0; i < allData.length; i++) {
             var uId = String(allData[i][colUserID] || "").trim();
             var uName = String(allData[i][colName] || "").trim();
@@ -1372,7 +1380,7 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
         var currentRow = allData[targetRowIdx];
 
         var currentPoints = Number(currentRow[colPoints]) || 0;
-        var newPoints = currentPoints + addedPoints;
+        var newPoints = Math.max(0, currentPoints + addedPoints);
 
         var is25Given = currentRow[col25Given] === true || String(currentRow[col25Given]).trim() === "TRUE" || String(currentRow[col25Given]).trim() === "配布済";
         var is50Given = currentRow[col50Given] === true || String(currentRow[col50Given]).trim() === "TRUE" || String(currentRow[col50Given]).trim() === "配布済";
@@ -1407,7 +1415,7 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
                         for (var mi = 0; mi < mData.length; mi++) {
                             if (String(mData[mi][mColTeam] || "").trim() === userTeamCode) {
                                 var curTeamPts = Number(mData[mi][mColTeamPoints]) || 0;
-                                var newTeamPts = Math.round((curTeamPts + teamAddedPoints) * 10) / 10;
+                                var newTeamPts = Math.max(0, Math.round((curTeamPts + teamAddedPoints) * 10) / 10);
                                 menuSheet.getRange(mi + 2, mColTeamPoints + 1).setValue(newTeamPts);
                                 break;
                             }
@@ -1422,8 +1430,8 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
         var rewardsTriggered = [];
         var nowStr = Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyy/MM/dd HH:mm:ss");
 
-        // 25pt マイルストーン判定
-        if (newPoints >= 25 && !is25Given) {
+        // 25pt マイルストーン判定（加算時のみ）
+        if (newPoints >= 25 && !is25Given && addedPoints > 0) {
             var reward25 = claimAndSendPayPayReward("25pt", 200, userId, userName, lineId);
             if (reward25 && reward25.success) {
                 usersSheet.getRange(rowNum, col25Date + 1).setValue(nowStr);
@@ -1432,8 +1440,8 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
             }
         }
 
-        // 50pt マイルストーン判定
-        if (newPoints >= 50 && !is50Given) {
+        // 50pt マイルストーン判定（加算時のみ）
+        if (newPoints >= 50 && !is50Given && addedPoints > 0) {
             var reward50 = claimAndSendPayPayReward("50pt", 500, userId, userName, lineId);
             if (reward50 && reward50.success) {
                 usersSheet.getRange(rowNum, col50Date + 1).setValue(nowStr);
