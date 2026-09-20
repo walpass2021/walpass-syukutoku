@@ -275,6 +275,13 @@
             <!-- ここにカレンダーが描画されます -->
             <div id="calendar"></div>
         </div>
+
+        <!-- 注文画面に戻るボタン -->
+        <div style="margin-top: 20px; text-align: center;">
+            <button onclick="goBackToOrder()" style="width: 100%; max-width: 400px; padding: 14px 20px; background: #6c757d; color: #ffffff; border: none; border-radius: 12px; font-size: 1rem; font-weight: bold; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,0.1);">
+                ← パン注文画面に戻る
+            </button>
+        </div>
     </div>
 
     <!-- 詳細表示モーダル -->
@@ -289,33 +296,61 @@
     <script>
         /**
          * 重要：バックエンド (GAS) のエンドポイント URL
-         * これまでのファイルで使用されていた正確な値を維持しています。
          */
-        const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzks61SfmZxaG4EJnX8E0p5kMop2gJ6Pyac8yLk348kzwJwfth6tuTEV0Fda9pY5pANBw/exec";
+        const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxfzj5x03xlk7hp8UATNmrryPCwtm4WVxB_8vftPnjHrmCQSbu1TFAFAGbEM20M6pMj/exec";
 
         let currentCalendarId = null;
+        let currentTeamCode = null;
 
         /**
-         * URLパラメータを取得するユーティリティ
+         * URLパラメータを取得するユーティリティ（liff.state, search, hash 対応）
          */
-        function getParam(name) {
-            const urlParams = new URLSearchParams(window.location.search);
-            return urlParams.get(name);
+        function getTeamParam() {
+            var team = null;
+            function parseQuery(q) {
+                if (!q) return;
+                q = q.replace(/^[?#]/, '');
+                if (q.indexOf('?') !== -1) q = q.substring(q.indexOf('?') + 1);
+                var pairs = q.split('&');
+                for (var i = 0; i < pairs.length; i++) {
+                    var parts = pairs[i].split('=');
+                    if (parts.length === 2) {
+                        var k = decodeURIComponent(parts[0]).trim();
+                        var v = decodeURIComponent(parts[1]).trim();
+                        if (k === 'liff.state') {
+                            parseQuery(v);
+                        } else if (k === 'team' && v && v !== 'null') {
+                            team = v;
+                        }
+                    }
+                }
+            }
+            if (window.location.search) parseQuery(window.location.search);
+            if (window.location.hash) parseQuery(window.location.hash);
+            if (!team) team = localStorage.getItem('walpass_team_code');
+            return team;
+        }
+
+        function goBackToOrder() {
+            var team = currentTeamCode || getTeamParam();
+            window.location.href = 'index.html' + (team ? '?team=' + encodeURIComponent(team) : '');
         }
 
         /**
          * 初期化：まずチーム設定（ロゴや色）を取得する
          */
         function init() {
-            const team = getParam('team');
+            const team = getTeamParam();
             if (!team) {
                 alert("エラー：URLにチームコードが含まれていません。（?team=xxx）");
                 return;
             }
+            currentTeamCode = team;
+            try { localStorage.setItem('walpass_team_code', team); } catch(e) {}
 
             // JSONPでチーム設定を取得
             const script = document.createElement('script');
-            script.src = `${GAS_WEB_APP_URL}?api=getUserTeamSettings&teamCode=${team}&callback=onSettingsLoaded`;
+            script.src = `${GAS_WEB_APP_URL}?api=getUserTeamSettings&teamCode=${encodeURIComponent(team)}&callback=onSettingsLoaded`;
             document.body.appendChild(script);
         }
 
@@ -324,7 +359,7 @@
          */
         function onSettingsLoaded(data) {
             if (!data || !data.calendarId) {
-                document.getElementById('loading-spinner').innerHTML = '<div style="padding:40px; text-align:center;"><h3>読込エラー</h3><p>カレンダーIDが設定されていません。</p></div>';
+                document.getElementById('loading-spinner').innerHTML = '<div style="padding:40px; text-align:center;"><h3>読込エラー</h3><p>カレンダーIDが設定されていません。<br>（スプレッドシートの「メニュー設定」シートでカレンダーIDをご確認ください）</p><button onclick="goBackToOrder()" style="margin-top:15px; padding:10px 20px; border-radius:8px; border:none; background:#888; color:#fff;">注文画面に戻る</button></div>';
                 return;
             }
 
