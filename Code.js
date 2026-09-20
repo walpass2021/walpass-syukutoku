@@ -558,16 +558,19 @@ function handlePointClaimRequest(lineId, targetPoints, replyToken) {
             "管理者にて確認後、こちらのトークへPayPay受取リンクをお届けいたします。少々お待ちください！";
         replyLineTextMessage(replyToken, playerReplyMsg);
 
-        // 管理者へのLINE通知
-        var adminLineId = getAdminLineId(ss);
-        if (adminLineId) {
+        // 管理者へのLINE通知（複数管理者への一斉配信対応）
+        var adminLineIds = getAdminLineIds(ss);
+        if (adminLineIds.length > 0) {
             var adminNoticeMsg = "📢【ポイント交換申請が届きました】\n" +
                 "・選手名: " + foundUser.name + " 選手\n" +
                 "・チーム: " + teamDisplayName + "\n" +
                 "・申請内容: " + claimTitle + "\n" +
                 "・交換後の保有ポイント: " + newPoints + " pt\n" +
                 "・申請日時: " + nowStr;
-            sendLinePushMessage(adminLineId, adminNoticeMsg);
+
+            adminLineIds.forEach(function (adminId) {
+                sendLinePushMessage(adminId, adminNoticeMsg);
+            });
         } else {
             console.log("Admin LINE ID not configured yet. Notification skipped.");
         }
@@ -585,12 +588,14 @@ function handlePointClaimRequest(lineId, targetPoints, replyToken) {
 }
 
 /**
- * 管理者LINE IDの解決
+ * 管理者LINE IDリストの解決（カンマ区切り・改行・複数行すべてに対応）
+ * @return {string[]} LINE IDの配列
  */
-function getAdminLineId(ss) {
+function getAdminLineIds(ss) {
+    var rawList = [];
     var props = PropertiesService.getScriptProperties().getProperties();
-    if (props['ADMIN_LINE_ID']) return String(props['ADMIN_LINE_ID']).trim();
-    if (props['admin_line_id']) return String(props['admin_line_id']).trim();
+    if (props['ADMIN_LINE_ID']) rawList.push(props['ADMIN_LINE_ID']);
+    if (props['admin_line_id']) rawList.push(props['admin_line_id']);
 
     if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
     var menuSheet = ss.getSheetByName('メニュー設定');
@@ -607,12 +612,24 @@ function getAdminLineId(ss) {
                 var data = menuSheet.getRange(2, colAdmin + 1, lastRow - 1, 1).getValues();
                 for (var i = 0; i < data.length; i++) {
                     var val = String(data[i][0] || "").trim();
-                    if (val) return val;
+                    if (val) rawList.push(val);
                 }
             }
         }
     }
-    return "";
+
+    var cleanIds = [];
+    rawList.forEach(function (item) {
+        var parts = String(item).replace(/，/g, ",").split(/[\n,、\s]+/);
+        parts.forEach(function (p) {
+            var clean = p.trim();
+            if (clean && clean.indexOf("U") === 0 && cleanIds.indexOf(clean) === -1) {
+                cleanIds.push(clean);
+            }
+        });
+    });
+
+    return cleanIds;
 }
 
 /**
