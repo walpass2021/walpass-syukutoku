@@ -545,7 +545,8 @@ function doGet(e) {
             } else if (action === 'getOrderHistory') {
                 var lineId = e.parameter.lineId || null;
                 var userId = e.parameter.userId || null;
-                result = getOrderHistory(lineId, userId);
+                var userName = e.parameter.userName || null;
+                result = getOrderHistory(lineId, userId, userName);
             } else if (action === 'getUserTeamSettings') {
                 var lineId = e.parameter.lineId || null;
                 var teamCode = e.parameter.teamCode || null;
@@ -739,14 +740,9 @@ function getInitialData(lineId, urlTeamCode, mode) {
 /**
  * 注文履歴の取得
  */
-function getOrderHistory(lineId, directUserId) {
+function getOrderHistory(lineId, directUserId, directUserName) {
     var result = { success: false, message: "不明なエラー" };
     try {
-        if (!lineId && !directUserId) {
-            result.message = "LINE IDが見つかりません。名前を再選択してください。";
-            return result;
-        }
-
         const ss = SpreadsheetApp.getActiveSpreadsheet();
         const usersSheet = ss.getSheetByName('Users');
         const ordersSheet = ss.getSheetByName('Orders');
@@ -756,60 +752,74 @@ function getOrderHistory(lineId, directUserId) {
         }
 
         var userId = directUserId || null;
-        var userName = null;
+        var userName = directUserName || null;
 
         const usersData = getDataFromSheet(usersSheet);
         for (let i = 0; i < usersData.length; i++) {
-            const uLineId = String(usersData[i]['LINE_ID'] || usersData[i]['LINE ID'] || "").trim();
-            const uId = String(usersData[i]['UserID'] || "").trim();
+            const sheetLineIdVal = String(usersData[i]['LINE_ID'] || usersData[i]['LINE ID'] || "").replace(/，/g, ",").trim();
+            const sheetLineIds = sheetLineIdVal.split(',').map(function(s) { return s.trim(); });
+            const uId = String(usersData[i]['UserID'] || usersData[i]['ユーザーID'] || usersData[i]['ID'] || "").trim();
+            const uName = String(usersData[i]['Name'] || usersData[i]['氏名'] || usersData[i]['選手名'] || usersData[i]['お名前'] || "").trim();
 
-            if ((lineId && uLineId === lineId) || (userId && uId === userId)) {
+            var matchFound = false;
+            if (lineId && sheetLineIds.indexOf(lineId) !== -1) matchFound = true;
+            if (userId && uId && uId === userId) matchFound = true;
+            if (userName && uName && uName === userName) matchFound = true;
+
+            if (matchFound) {
                 userId = uId || userId;
-                userName = String(usersData[i]['Name'] || "").trim();
+                userName = uName || userName;
                 break;
             }
         }
 
-        if (!userId && !userName) {
-            result.message = "ユーザー情報が未登録です。名前を選択し直してください。";
+        if (!userId && !userName && !lineId) {
+            result.message = "ユーザー情報が特定できませんでした。名前を選択してください。";
             return result;
         }
 
         const ordersData = getDataFromSheet(ordersSheet);
         const myOrders = ordersData.filter(function (row) {
-            const rowUid = String(row.UserID || "").trim();
-            const rowUName = String(row.UserName || "").trim();
-            return (userId && rowUid === userId) || (userName && rowUName === userName);
+            const rowUid = String(row.UserID || row['ユーザーID'] || row.userId || "").trim();
+            const rowUName = String(row.UserName || row['選手名'] || row['氏名'] || row['お名前'] || row.Name || row.name || "").trim();
+            
+            if (userId && rowUid && rowUid === userId) return true;
+            if (userName && rowUName && rowUName === userName) return true;
+            return false;
         });
 
         myOrders.sort(function (a, b) {
-            var dateA = new Date(String(a.OrderDate).replace(/-/g, '/'));
-            var dateB = new Date(String(b.OrderDate).replace(/-/g, '/'));
-            return dateA - dateB;
+            var dateA = new Date(String(a.OrderDate || a['日付'] || a['配送日'] || a['配達日'] || "").replace(/-/g, '/'));
+            var dateB = new Date(String(b.OrderDate || b['日付'] || b['配送日'] || b['配達日'] || "").replace(/-/g, '/'));
+            return dateB - dateA; // 新しい注文順
         });
 
         var safeOrders = myOrders.map(function (row) {
-            var dateVal = row.OrderDate;
+            var dateVal = row.OrderDate || row['日付'] || row['配送日'] || row['配達日'];
             var dateStr = "";
             if (dateVal instanceof Date) {
                 var y = dateVal.getFullYear();
                 var m = ("0" + (dateVal.getMonth() + 1)).slice(-2);
                 var d = ("0" + dateVal.getDate()).slice(-2);
                 dateStr = y + "/" + m + "/" + d;
-            } else {
-                dateStr = String(dateVal || "");
+            } else if (dateVal) {
+                dateStr = String(dateVal).replace(/-/g, '/').trim();
             }
 
+            var priceVal = parseNumberSafe(row['単価'] || row['Price'] || row['price'] || row['金額']);
+            var qtyVal = parseNumberSafe(row.Quantity || row['個数'] || row['数量'] || row.qty || 1);
+
             return {
-                Timestamp: String(row.Timestamp || ""),
-                Category: String(row.Category || ""),
-                UserID: String(row.UserID || ""),
-                UserName: String(row.UserName || ""),
+                Timestamp: String(row.Timestamp || row['タイムスタンプ'] || ""),
+                Category: String(row.Category || row['カテゴリー'] || ""),
+                UserID: String(row.UserID || row['ユーザーID'] || userId || ""),
+                UserName: String(row.UserName || row['選手名'] || row['氏名'] || row['お名前'] || userName || ""),
                 OrderDate: dateStr,
-                ProductID: String(row.ProductID || ""),
-                ProductName: String(row.ProductName || ""),
-                Quantity: parseNumberSafe(row.Quantity),
-                単価: parseNumberSafe(row['単価'])
+                ProductID: String(row.ProductID || row['商品ID'] || ""),
+                ProductName: String(row.ProductName || row['商品名'] || "商品"),
+                Quantity: qtyVal,
+                Price: priceVal,
+                単価: priceVal
             };
         });
 
@@ -821,7 +831,7 @@ function getOrderHistory(lineId, directUserId) {
 
     } catch (e) {
         console.error("getOrderHistory error:", e);
-        result.message = "注文履歴の取得中にエラーが発生しました: " + String(e);
+        result.message = "履歴の取得中にエラーが発生しました: " + String(e);
         return result;
     }
 }
