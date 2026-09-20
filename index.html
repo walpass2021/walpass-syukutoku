@@ -2717,7 +2717,7 @@
         }
 
         // --- 注文履歴画面の構築 ---
-        function renderHistoryView() {
+        function renderHistoryView(targetUid, targetUname) {
             var container = document.getElementById('calendarContainer');
             var footer = document.querySelector('footer');
             var cycleArea = document.getElementById('cycleSelectArea');
@@ -2726,48 +2726,50 @@
             if (footer) footer.style.display = 'none';
             if (cycleArea) cycleArea.style.display = 'none';
 
-            container.innerHTML = '<div style="text-align:center; padding: 20px;"><div class="spinner" style="margin: 0 auto 10px;"></div>Please wait...</div>';
+            // ユーザー特定（引数 > localStorage > _cachedBoundUser > _cachedInitialData > userSelect）
+            var storedUserId = targetUid || null;
+            var storedUserName = targetUname || null;
 
-            // ユーザー特定（LINE ID, 選択中のユーザー, ローカルストレージ, 初期ロードデータから全方位で解決）
-            var storedUserId = null;
-            var storedUserName = null;
-
-            try {
-                var s = JSON.parse(localStorage.getItem('walpass_bound_user') || 'null');
-                if (s) {
-                    storedUserId = s.userId || null;
-                    storedUserName = s.name || s.userName || null;
-                }
-            } catch (e) { }
-
-            if (window._cachedBoundUser) {
-                storedUserId = storedUserId || window._cachedBoundUser.userId;
-                storedUserName = storedUserName || window._cachedBoundUser.name;
+            if (!storedUserId && !storedUserName) {
+                try {
+                    var s = JSON.parse(localStorage.getItem('walpass_bound_user') || 'null');
+                    if (s) {
+                        storedUserId = s.userId || null;
+                        storedUserName = s.name || s.userName || null;
+                    }
+                } catch (e) { }
             }
 
-            if (window._cachedInitialData) {
+            if (!storedUserId && !storedUserName && window._cachedBoundUser) {
+                storedUserId = window._cachedBoundUser.userId;
+                storedUserName = window._cachedBoundUser.name;
+            }
+
+            if (!storedUserId && !storedUserName && window._cachedInitialData) {
                 if (window._cachedInitialData.isBound && window._cachedInitialData.users && window._cachedInitialData.users.length > 0) {
-                    storedUserId = storedUserId || window._cachedInitialData.users[0].UserID;
-                    storedUserName = storedUserName || window._cachedInitialData.users[0].Name || window._cachedInitialData.boundUserName;
+                    storedUserId = window._cachedInitialData.users[0].UserID || window._cachedInitialData.users[0]['ユーザーID'];
+                    storedUserName = window._cachedInitialData.users[0].Name || window._cachedInitialData.boundUserName;
                 }
             }
 
             var userSelect = document.getElementById('userSelect');
-            if (userSelect && userSelect.value) {
-                storedUserId = storedUserId || userSelect.value;
+            if (!storedUserId && !storedUserName && userSelect && userSelect.value) {
+                storedUserId = userSelect.value;
                 var selOpt = userSelect.options[userSelect.selectedIndex];
                 if (selOpt && selOpt.dataset && selOpt.dataset.kanjiName) {
-                    storedUserName = storedUserName || selOpt.dataset.kanjiName;
+                    storedUserName = selOpt.dataset.kanjiName;
                 }
             }
 
             var debugLineId = (typeof lineUserId !== 'undefined' ? lineUserId : null);
 
-            // キャッシュ内にすでに履歴データがあれば即時描画
-            if (window._cachedInitialData && window._cachedInitialData.orders && window._cachedInitialData.orders.length > 0) {
-                displayHistoryOrders(window._cachedInitialData.orders, storedUserName);
+            // ユーザーが全く特定できない場合は、選手選択ドロップダウンを表示
+            if (!storedUserId && !storedUserName && !debugLineId) {
+                renderHistoryUserSelector(container);
                 return;
             }
+
+            container.innerHTML = '<div style="text-align:center; padding: 20px;"><div class="spinner" style="margin: 0 auto 10px;"></div>履歴を読み込み中...</div>';
 
             var historyParams = 'api=getOrderHistory';
             if (debugLineId) historyParams += '&lineId=' + encodeURIComponent(debugLineId);
@@ -2778,17 +2780,16 @@
                 .then(function (res) {
                     try {
                         if (!res || !res.success) {
-                            var msg = (res && res.message) ? res.message : "履歴データの取得に失敗しました。";
-                            container.innerHTML = '<div style="padding:30px 20px; text-align:center; color:#c53030; font-weight:bold;">' + msg + '</div>' +
-                                '<button onclick="urlMode=null; localStorage.removeItem(\'walpass_mode\'); renderCalendar(); renderCycleUI(); document.querySelector(\'footer\').style.display=\'block\'; document.getElementById(\'cycleSelectArea\').style.display=\'\';" style="width:100%; padding:14px; background:#6c757d; color:white; border:none; border-radius:10px; font-weight:bold;">注文画面へ進む</button>';
+                            renderHistoryUserSelector(container, (res && res.message) ? res.message : "お名前を選択してください");
                             return;
                         }
 
                         if (!res.orders || res.orders.length === 0) {
                             var uNameDisplay = res.userName || storedUserName || "選手";
-                            container.innerHTML = '<div style="padding:40px 20px; text-align:center; color:#666;">' +
-                                '<h3 style="font-size:1.1rem; margin-bottom:10px;">📋 ' + uNameDisplay + ' 選手の注文履歴</h3>' +
-                                '<p style="font-size:0.9rem; color:#888;">直近の注文履歴はまだありません。</p>' +
+                            container.innerHTML = '<div style="padding:30px 15px; text-align:center; background:#fff; border-radius:14px; box-shadow:0 2px 8px rgba(0,0,0,0.06); margin-bottom:15px;">' +
+                                '<h3 style="font-size:1.1rem; margin-top:0; color:#0f2942;">📋 ' + uNameDisplay + ' 選手の注文履歴</h3>' +
+                                '<p style="font-size:0.9rem; color:#888; margin-bottom:15px;">直近の注文履歴はまだありません。</p>' +
+                                '<button onclick="renderHistoryUserSelector(document.getElementById(\'calendarContainer\'))" style="padding:8px 16px; background:#f0f4f8; color:#0f2942; border:1px solid #cbd5e1; border-radius:8px; font-size:0.85rem; font-weight:bold; cursor:pointer;">選手を変更する</button>' +
                                 '</div>' +
                                 '<button onclick="urlMode=null; localStorage.removeItem(\'walpass_mode\'); renderCalendar(); renderCycleUI(); document.querySelector(\'footer\').style.display=\'block\'; document.getElementById(\'cycleSelectArea\').style.display=\'\';" style="width:100%; padding:14px; background:#fca311; color:#fff; border:none; border-radius:10px; font-weight:bold; font-size:1rem; cursor:pointer;">パンを注文する</button>';
                             return;
@@ -2801,8 +2802,39 @@
                     }
                 })
                 .catch(function (err) {
-                    container.innerHTML = '<div style="padding:20px; text-align:center; color:red;">通信エラーが発生しました: ' + err.message + '</div>';
+                    renderHistoryUserSelector(container, "通信エラーが発生しました。お名前を選択して再試行してください。");
                 });
+        }
+
+        function renderHistoryUserSelector(container, noteMsg) {
+            var usersList = USERS || [];
+            var optHtml = '<option value="" disabled selected>お名前（選手名）を選択してください</option>';
+            usersList.forEach(function(u) {
+                var uId = u.UserID || u['ユーザーID'] || u.userId || '';
+                var uName = u.Name || u['選手名'] || u['氏名'] || u['お名前'] || u.userName || '';
+                if (uName && uName !== '未設定' && uName !== '未登録') {
+                    optHtml += '<option value="' + uId + '" data-name="' + uName + '">' + uName + '</option>';
+                }
+            });
+
+            var noteHtml = noteMsg ? '<p style="color:#e53935; font-size:0.85rem; margin-bottom:10px; font-weight:bold;">' + noteMsg + '</p>' : '';
+
+            container.innerHTML = '<div style="background:#fff; border-radius:14px; padding:20px; box-shadow:0 2px 8px rgba(0,0,0,0.06); text-align:center;">' +
+                '<h3 style="margin-top:0; color:#0f2942; font-size:1.15rem;">📋 注文履歴の確認</h3>' +
+                noteHtml +
+                '<p style="color:#666; font-size:0.88rem; margin-bottom:15px;">お名前を選択すると、注文履歴が表示されます。</p>' +
+                '<select id="histSelect" style="width:100%; padding:12px; font-size:1rem; border-radius:8px; border:1px solid #ccc; margin-bottom:15px;" onchange="var opt=this.options[this.selectedIndex]; selectAndLoadHistory(this.value, opt.dataset.name);">' +
+                optHtml +
+                '</select>' +
+                '</div>' +
+                '<button onclick="urlMode=null; localStorage.removeItem(\'walpass_mode\'); renderCalendar(); renderCycleUI(); document.querySelector(\'footer\').style.display=\'block\'; document.getElementById(\'cycleSelectArea\').style.display=\'\';" style="width:100%; padding:14px; background:#6c757d; color:#fff; border:none; border-radius:10px; font-weight:bold; font-size:1rem; margin-top:15px; cursor:pointer;">注文画面へ戻る</button>';
+        }
+
+        function selectAndLoadHistory(uid, uname) {
+            try {
+                localStorage.setItem('walpass_bound_user', JSON.stringify({ userId: uid, name: uname }));
+            } catch(e) {}
+            renderHistoryView(uid, uname);
         }
 
         function displayHistoryOrders(orders, userName) {
@@ -2827,7 +2859,10 @@
             });
 
             var headerTitle = userName ? '📋 ' + userName + ' 選手の注文履歴' : '📋 注文履歴';
-            var html = '<h2 style="text-align:center; font-size:1.15rem; margin-bottom:15px; color:#0f2942;">' + headerTitle + '</h2>';
+            var html = '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">' +
+                '<h2 style="font-size:1.15rem; margin:0; color:#0f2942;">' + headerTitle + '</h2>' +
+                '<button onclick="renderHistoryUserSelector(document.getElementById(\'calendarContainer\'))" style="padding:4px 10px; background:#f0f4f8; color:#0f2942; border:1px solid #cbd5e1; border-radius:6px; font-size:0.8rem; cursor:pointer;">選手を変更</button>' +
+                '</div>';
 
             var months = Object.keys(grouped).sort().reverse();
             months.forEach(function (month) {
