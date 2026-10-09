@@ -1250,6 +1250,7 @@ function submitOrders(orderData) {
         console.log("submitOrders received:", JSON.stringify({ userName: userName, userId: userId, lineId: lineId }));
 
         var userUnitPrice = 0;
+        var userDeliveryType = "";
         if (usersSheet) {
             const usersData = getDataFromSheet(usersSheet);
             for (let i = 0; i < usersData.length; i++) {
@@ -1267,6 +1268,7 @@ function submitOrders(orderData) {
                     category = u['Category'] || u['カテゴリー'] || category || "";
                     userId = uUid || userId || "";
                     userUnitPrice = Number(u['単価'] || u['Price'] || u['金額'] || 0);
+                    userDeliveryType = String(u['DeliveryType'] || u['週の回数'] || u['プラン'] || u['配送プラン'] || u['コース'] || u['配送タイプ'] || "").trim();
                     break;
                 }
             }
@@ -1329,6 +1331,43 @@ function submitOrders(orderData) {
                     ]);
                 }
             });
+        }
+
+        if (newRows.length === 0) {
+            response.message = "注文データが空です。";
+            return response;
+        }
+
+        // 週回数プランのサーバーサイド厳格チェック（超過時は受付を遮断）
+        var sPlanMatch = userDeliveryType.match(/週\s*([0-9０-９]+)/) || userDeliveryType.match(/^([0-9０-９]+)\s*(?:回|日)?$/);
+        if (sPlanMatch) {
+            var sExpectedCount = parseInt(sPlanMatch[1].replace(/[０-９]/g, function(s) { return String.fromCharCode(s.charCodeAt(0) - 0xFEE0); }), 10);
+            if (sExpectedCount > 0) {
+                var sWeeklyOrders = {};
+                newRows.forEach(function(row) {
+                    var dateStr = String(row[4]).replace(/-/g, '/');
+                    var d = new Date(dateStr);
+                    if (!isNaN(d.getTime())) {
+                        var day = d.getDay();
+                        var diff = d.getDate() - day + (day === 0 ? -6 : 1);
+                        var monday = new Date(d);
+                        monday.setDate(diff);
+                        var weekKey = monday.getFullYear() + '/' + (monday.getMonth() + 1) + '/' + monday.getDate();
+                        var qty = Number(row[7]) || 0;
+                        sWeeklyOrders[weekKey] = (sWeeklyOrders[weekKey] || 0) + qty;
+                    }
+                });
+                var sOverIssues = [];
+                for (var wKey in sWeeklyOrders) {
+                    if (sWeeklyOrders[wKey] > sExpectedCount) {
+                        sOverIssues.push(wKey + "の週: " + sWeeklyOrders[wKey] + "個 (上限" + sExpectedCount + "個)");
+                    }
+                }
+                if (sOverIssues.length > 0) {
+                    response.message = "【注文数量オーバー】ご注文数が設定プラン（週" + sExpectedCount + "回）を超えているため注文を確定できません。\n数量変更等はLINEチャットまたはチーム管理者へご連絡ください。";
+                    return response;
+                }
+            }
         }
 
         var deletedCount = 0;
