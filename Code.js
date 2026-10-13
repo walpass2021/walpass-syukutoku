@@ -36,6 +36,16 @@ function parseNumberSafe(val) {
 }
 
 /**
+ * ユーティリティ：UserIDとして無効な文字列（"undefined", "null", 空文字）を排除して正規化する
+ */
+function sanitizeUserId(val) {
+    if (val === undefined || val === null) return "";
+    var s = String(val).trim();
+    if (s === "" || s.toLowerCase() === "undefined" || s.toLowerCase() === "null") return "";
+    return s;
+}
+
+/**
  * 送信テキスト・名前を照合用に強力に正規化
  * 1. 前後の挨拶・敬称・助詞の除去（「〇〇です」「私、〇〇です」「選手」「君」など）
  * 2. 異体字（旧字体/新字体）の吸収（斉/齊/齋/斎、渡辺/渡邊/渡邉、高/髙、崎/﨑、沢/澤、嶋/島、塚/塚、德/徳、吉/𠮷など）
@@ -883,6 +893,7 @@ function doGet(e) {
  * 初期データ取得（商品、ユーザー、ルール、チーム設定、ポイント情報）
  */
 function getInitialData(lineId, urlTeamCode, mode, directUserId, directUserName) {
+    directUserId = sanitizeUserId(directUserId);
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
     var productsSheet = ss.getSheetByName('Products');
@@ -907,7 +918,7 @@ function getInitialData(lineId, urlTeamCode, mode, directUserId, directUserName)
                 const u = allUsersObj[i];
                 const sheetLineIdValue = String(u['LINE_ID'] || u['LINE ID'] || "").replace(/，/g, ",").trim();
                 const sheetLineIds = sheetLineIdValue.split(',').map(function(s) { return s.trim(); });
-                const uUid = String(u['UserID'] || u['ユーザーID'] || "").trim();
+                const uUid = sanitizeUserId(u['UserID'] || u['ユーザーID'] || u['選手ID'] || u['ID']);
                 const uName = String(u['Name'] || u['選手名'] || u['氏名'] || "").trim();
                 
                 var isMatch = false;
@@ -965,7 +976,7 @@ function getInitialData(lineId, urlTeamCode, mode, directUserId, directUserName)
 
     var orders = [];
     if (mode === 'history') {
-        var targetUid = (filteredUsers.length > 0 && filteredUsers[0].UserID) ? filteredUsers[0].UserID : directUserId;
+        var targetUid = (filteredUsers.length > 0 && sanitizeUserId(filteredUsers[0].UserID)) ? sanitizeUserId(filteredUsers[0].UserID) : directUserId;
         var targetUname = boundUserName || directUserName;
         var historyRes = getOrderHistory(lineId, targetUid, targetUname);
         if (historyRes && historyRes.success) {
@@ -1018,8 +1029,9 @@ function getOrderHistory(lineId, directUserId, directUserName) {
             return result;
         }
 
-        var userId = directUserId || null;
-        var userName = directUserName || null;
+        var userId = sanitizeUserId(directUserId) || null;
+        var userName = directUserName ? String(directUserName).trim() : null;
+        if (userName === "undefined" || userName === "null") userName = null;
 
         // Usersシートからユーザー特定
         var usersLastRow = usersSheet.getLastRow();
@@ -1028,13 +1040,13 @@ function getOrderHistory(lineId, directUserId, directUserName) {
             var uData = usersSheet.getRange(2, 1, usersLastRow - 1, uHeaders.length).getValues();
             
             var colLineId = findColIndex(uHeaders, 'LINE_ID') !== -1 ? findColIndex(uHeaders, 'LINE_ID') : findColIndex(uHeaders, 'LINE ID');
-            var colUid = findColIndex(uHeaders, 'UserID') !== -1 ? findColIndex(uHeaders, 'UserID') : findColIndex(uHeaders, 'ユーザーID');
-            var colName = findColIndex(uHeaders, 'Name') !== -1 ? findColIndex(uHeaders, 'Name') : (findColIndex(uHeaders, '選手名') !== -1 ? findColIndex(uHeaders, '選手名') : findColIndex(uHeaders, '氏名'));
+            var colUid = findColIndex(uHeaders, 'UserID') !== -1 ? findColIndex(uHeaders, 'UserID') : (findColIndex(uHeaders, 'ユーザーID') !== -1 ? findColIndex(uHeaders, 'ユーザーID') : 0);
+            var colName = findColIndex(uHeaders, 'Name') !== -1 ? findColIndex(uHeaders, 'Name') : (findColIndex(uHeaders, '選手名') !== -1 ? findColIndex(uHeaders, '選手名') : (findColIndex(uHeaders, '氏名') !== -1 ? findColIndex(uHeaders, '氏名') : 1));
 
             for (var i = 0; i < uData.length; i++) {
                 var rowLineIdStr = colLineId !== -1 ? String(uData[i][colLineId] || "").replace(/，/g, ",").trim() : "";
                 var rowLineIds = rowLineIdStr.split(',').map(function(s) { return s.trim(); });
-                var rowUid = colUid !== -1 ? String(uData[i][colUid] || "").trim() : "";
+                var rowUid = colUid !== -1 ? sanitizeUserId(uData[i][colUid]) : "";
                 var rowName = colName !== -1 ? String(uData[i][colName] || "").trim() : "";
 
                 var matched = false;
@@ -1077,16 +1089,21 @@ function getOrderHistory(lineId, directUserId, directUserName) {
         var colOPrice = findColIndex(oHeaders, 'Price') !== -1 ? findColIndex(oHeaders, 'Price') : (findColIndex(oHeaders, '単価') !== -1 ? findColIndex(oHeaders, '単価') : findColIndex(oHeaders, '金額'));
 
         var safeOrders = [];
-        var normUserId = userId ? String(userId).replace(/[\s\t\n\r　]/g, '') : "";
+        var normUserId = sanitizeUserId(userId).replace(/[\s\t\n\r　]/g, '');
         var normUserName = userName ? String(userName).replace(/[\s\t\n\r　]/g, '') : "";
 
         for (var j = 0; j < oData.length; j++) {
-            var rowUidVal = colOUid !== -1 ? String(oData[j][colOUid] || "").replace(/[\s\t\n\r　]/g, '') : "";
+            var rowUidVal = colOUid !== -1 ? sanitizeUserId(oData[j][colOUid]).replace(/[\s\t\n\r　]/g, '') : "";
             var rowUnameVal = colOUname !== -1 ? String(oData[j][colOUname] || "").replace(/[\s\t\n\r　]/g, '') : "";
 
             var isMyOrder = false;
-            if (normUserId && rowUidVal && rowUidVal === normUserId) isMyOrder = true;
-            if (normUserName && rowUnameVal && rowUnameVal === normUserName) isMyOrder = true;
+            if (normUserId && rowUidVal && rowUidVal === normUserId) {
+                if (!normUserName || !rowUnameVal || rowUnameVal === normUserName) {
+                    isMyOrder = true;
+                }
+            } else if (normUserName && rowUnameVal && rowUnameVal === normUserName) {
+                isMyOrder = true;
+            }
 
             if (isMyOrder) {
                 var dateVal = colODate !== -1 ? oData[j][colODate] : "";
@@ -1140,6 +1157,7 @@ function getOrderHistory(lineId, directUserId, directUserName) {
  */
 function bindLineIdToUser(userId, lineId, userName) {
     try {
+        userId = sanitizeUserId(userId);
         if (!lineId || (!userId && !userName)) {
             return JSON.stringify({ success: false, message: "ユーザー情報またはLINE IDが指定されていません。" });
         }
@@ -1158,10 +1176,12 @@ function bindLineIdToUser(userId, lineId, userName) {
         var headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
         var colUserID = findColIndex(headers, 'UserID');
         if (colUserID === -1) colUserID = findColIndex(headers, 'ユーザーID');
+        if (colUserID === -1) colUserID = 0;
         var colName = findColIndex(headers, 'Name');
         if (colName === -1) colName = findColIndex(headers, '氏名');
         if (colName === -1) colName = findColIndex(headers, '名前');
         if (colName === -1) colName = findColIndex(headers, '選手名');
+        if (colName === -1) colName = 1;
         var colLineId = findColIndex(headers, 'LINE_ID');
         if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
         if (colLineId === -1) colLineId = findColIndex(headers, 'LINEID');
@@ -1182,11 +1202,11 @@ function bindLineIdToUser(userId, lineId, userName) {
         var teamCode = "";
 
         for (var i = 0; i < data.length; i++) {
-            var currentUserId = colUserID !== -1 ? String(data[i][colUserID] || "").trim() : "";
+            var currentUserId = colUserID !== -1 ? sanitizeUserId(data[i][colUserID]) : "";
             var currentName = colName !== -1 ? String(data[i][colName] || "").trim() : "";
 
             var isMatch = false;
-            if (userId && currentUserId && currentUserId === String(userId).trim()) {
+            if (userId && currentUserId && currentUserId === userId) {
                 isMatch = true;
             } else if (userName && currentName && currentName === String(userName).trim()) {
                 isMatch = true;
@@ -1243,8 +1263,8 @@ function submitOrders(orderData) {
 
         const timestamp = new Date();
         let category = orderData.category;
-        let userId = orderData.userId;
-        const userName = orderData.userName;
+        let userId = sanitizeUserId(orderData.userId);
+        const userName = String(orderData.userName || "").trim();
         const lineId = orderData.lineId;
 
         console.log("submitOrders received:", JSON.stringify({ userName: userName, userId: userId, lineId: lineId }));
@@ -1257,12 +1277,12 @@ function submitOrders(orderData) {
                 const u = usersData[i];
                 var uName = String(u['Name'] || u['選手名'] || u['氏名'] || u['お名前'] || "").trim();
                 var uLineIds = String(u['LINE_ID'] || u['LINE ID'] || "").replace(/，/g, ",").split(',').map(function(s) { return s.trim(); });
-                var uUid = String(u['UserID'] || u['ユーザーID'] || u['選手ID'] || u['ID'] || "").trim();
+                var uUid = sanitizeUserId(u['UserID'] || u['ユーザーID'] || u['選手ID'] || u['ID']);
 
                 var isMatch = false;
-                if (userName && uName && uName === String(userName).trim()) isMatch = true;
+                if (userName && uName && uName === userName) isMatch = true;
                 if (lineId && uLineIds.indexOf(String(lineId).trim()) !== -1) isMatch = true;
-                if (userId && uUid && uUid === String(userId).trim()) isMatch = true;
+                if (userId && uUid && uUid === userId) isMatch = true;
 
                 if (isMatch) {
                     category = u['Category'] || u['カテゴリー'] || category || "";
@@ -1392,6 +1412,7 @@ function submitOrders(orderData) {
                     var idxQuantity = colQuantity !== -1 ? colQuantity : 7;
 
                     var allRowsData = ordersSheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+                    var normTargetUName = String(userName || "").replace(/[\s\t\n\r　]/g, '');
 
                     for (var i = allRowsData.length - 1; i >= 0; i--) {
                         var rowValues = allRowsData[i];
@@ -1404,14 +1425,16 @@ function submitOrders(orderData) {
                             }
                         }
 
-                        var rowUid = String(rowValues[idxUserID] || "").trim();
-                        var rowUName = String(rowValues[idxUserName] || "").trim();
+                        var rowUid = sanitizeUserId(rowValues[idxUserID]);
+                        var rowUName = String(rowValues[idxUserName] || "").replace(/[\s\t\n\r　]/g, '');
                         var rowDateVal = rowValues[idxOrderDate];
 
                         var userMatch = false;
-                        if (userId && rowUid && rowUid === String(userId).trim()) {
-                            userMatch = true;
-                        } else if (userName && rowUName && rowUName === String(userName).trim()) {
+                        if (userId && rowUid && rowUid === userId) {
+                            if (!normTargetUName || !rowUName || rowUName === normTargetUName) {
+                                userMatch = true;
+                            }
+                        } else if (normTargetUName && rowUName && rowUName === normTargetUName) {
                             userMatch = true;
                         }
 
@@ -1453,8 +1476,8 @@ function submitOrders(orderData) {
                 var headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
                 var data = usersSheet.getRange(2, 1, Math.max(lastRow - 1, 1), headers.length).getValues();
 
-                const colUserID = findColIndex(headers, 'UserID') !== -1 ? findColIndex(headers, 'UserID') : findColIndex(headers, 'ユーザーID');
-                const colName = findColIndex(headers, 'Name') !== -1 ? findColIndex(headers, 'Name') : (findColIndex(headers, '氏名') !== -1 ? findColIndex(headers, '氏名') : findColIndex(headers, '名前'));
+                const colUserID = findColIndex(headers, 'UserID') !== -1 ? findColIndex(headers, 'UserID') : (findColIndex(headers, 'ユーザーID') !== -1 ? findColIndex(headers, 'ユーザーID') : 0);
+                const colName = findColIndex(headers, 'Name') !== -1 ? findColIndex(headers, 'Name') : (findColIndex(headers, '氏名') !== -1 ? findColIndex(headers, '氏名') : (findColIndex(headers, '名前') !== -1 ? findColIndex(headers, '名前') : 1));
                 let colLineId = findColIndex(headers, 'LINE_ID');
                 if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
                 if (colLineId === -1) colLineId = findColIndex(headers, 'LINEID');
@@ -1474,15 +1497,15 @@ function submitOrders(orderData) {
                 let targetRowIndex = -1;
 
                 for (let i = 0; i < data.length; i++) {
-                    const sheetUserId = colUserID !== -1 ? String(data[i][colUserID] || "").trim() : "";
+                    const sheetUserId = colUserID !== -1 ? sanitizeUserId(data[i][colUserID]) : "";
                     const sheetName = colName !== -1 ? String(data[i][colName] || "").trim() : "";
                     const sheetLineId = colLineId !== -1 && data[i][colLineId] !== undefined ? String(data[i][colLineId] || "").trim() : "";
 
                     // UserID または Name で対象ユーザーを確実に特定
                     var matchUser = false;
-                    if (userId && sheetUserId && sheetUserId === String(userId).trim()) {
+                    if (userId && sheetUserId && sheetUserId === userId) {
                         matchUser = true;
-                    } else if (userName && sheetName && sheetName === String(userName).trim()) {
+                    } else if (userName && sheetName && sheetName === userName) {
                         matchUser = true;
                     }
 
@@ -1585,6 +1608,7 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
     var lock = LockService.getScriptLock();
     var hasLock = false;
     try {
+        userId = sanitizeUserId(userId);
         hasLock = lock.tryLock(30000);
         if (!hasLock) {
             console.warn("processUserPoints: Could not obtain lock");
@@ -1602,8 +1626,8 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
         var headers = usersSheet.getRange(1, 1, 1, lastCol).getValues()[0];
 
         // 必要な列インデックスの解決
-        var colUserID = findColIndex(headers, 'UserID') !== -1 ? findColIndex(headers, 'UserID') : findColIndex(headers, 'ユーザーID');
-        var colName = findColIndex(headers, 'Name') !== -1 ? findColIndex(headers, 'Name') : (findColIndex(headers, '氏名') !== -1 ? findColIndex(headers, '氏名') : findColIndex(headers, '名前'));
+        var colUserID = findColIndex(headers, 'UserID') !== -1 ? findColIndex(headers, 'UserID') : (findColIndex(headers, 'ユーザーID') !== -1 ? findColIndex(headers, 'ユーザーID') : 0);
+        var colName = findColIndex(headers, 'Name') !== -1 ? findColIndex(headers, 'Name') : (findColIndex(headers, '氏名') !== -1 ? findColIndex(headers, '氏名') : (findColIndex(headers, '名前') !== -1 ? findColIndex(headers, '名前') : 1));
         var colLineId = findColIndex(headers, 'LINE_ID');
         if (colLineId === -1) colLineId = findColIndex(headers, 'LINE ID');
         if (colLineId === -1) colLineId = findColIndex(headers, 'LINEID');
@@ -1653,13 +1677,13 @@ function processUserPoints(userId, userName, lineId, addedPoints) {
         var targetRowIdx = -1;
 
         for (var i = 0; i < allData.length; i++) {
-            var uId = String(allData[i][colUserID] || "").trim();
+            var uId = sanitizeUserId(allData[i][colUserID]);
             var uName = String(allData[i][colName] || "").trim();
             var uLine = colLineId !== -1 ? String(allData[i][colLineId] || "").trim() : "";
 
-            if ((userId && uId === String(userId).trim()) ||
-                (userName && uName === String(userName).trim()) ||
-                (lineId && uLine === String(lineId).trim())) {
+            if ((userId && uId && uId === userId) ||
+                (userName && uName && uName === String(userName).trim()) ||
+                (lineId && uLine && uLine === String(lineId).trim())) {
                 targetRowIdx = i;
                 if (!userName) userName = uName;
                 if (!userId) userId = uId;
@@ -2052,6 +2076,7 @@ function logRewardAlert(ss, userId, userName, milestone, amount, message) {
  * ユーザーのポイント状況取得API
  */
 function getPointSummary(lineId, userId) {
+    userId = sanitizeUserId(userId);
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var usersSheet = ss.getSheetByName('Users');
     if (!usersSheet) return { success: false, message: "Users sheet not found" };
@@ -2059,10 +2084,10 @@ function getPointSummary(lineId, userId) {
     var usersData = getDataFromSheet(usersSheet);
     for (var i = 0; i < usersData.length; i++) {
         var u = usersData[i];
-        var uId = String(u['UserID'] || "").trim();
+        var uId = sanitizeUserId(u['UserID']);
         var uLine = String(u['LINE_ID'] || u['LINE ID'] || "").trim();
 
-        if ((userId && uId === userId) || (lineId && uLine === lineId)) {
+        if ((userId && uId && uId === userId) || (lineId && uLine && uLine === lineId)) {
             var points = Number(u['累計ポイント']) || 0;
             var is25 = (u['25pt特典付与済'] === true || String(u['25pt特典付与済']).trim() === "TRUE" || String(u['25pt特典付与済']).trim() === "配布済");
             var is50 = (u['50pt特典付与済'] === true || String(u['50pt特典付与済']).trim() === "TRUE" || String(u['50pt特典付与済']).trim() === "配布済");
@@ -2100,7 +2125,91 @@ function onOpen() {
         .addItem('【6】個別お知らせメッセージを送信', 'sendFreeMessage')
         .addSeparator()
         .addItem('【7】PayPay特典ストックの初期設定', 'initPayPayStockSheet')
+        .addItem('【8】注文UserID・ポイント整合性を自動修復', 'repairOrdersAndPointsData')
         .addToUi();
+}
+
+/**
+ * Ordersシートの "undefined" UserIDを選手名から正しいUserIDへ補完し、
+ * Usersシートの累計ポイントをOrdersシートの実績に基づいて整合修復する関数
+ */
+function repairOrdersAndPointsData() {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var usersSheet = ss.getSheetByName('Users');
+    var ordersSheet = ss.getSheetByName('Orders');
+    if (!usersSheet || !ordersSheet) {
+        SpreadsheetApp.getUi().alert('エラー', 'UsersシートまたはOrdersシートが見つかりません。', SpreadsheetApp.getUi().ButtonSet.OK);
+        return;
+    }
+
+    var uLastRow = usersSheet.getLastRow();
+    var uLastCol = usersSheet.getLastColumn();
+    if (uLastRow < 2) return;
+
+    var uHeaders = usersSheet.getRange(1, 1, 1, uLastCol).getValues()[0];
+    var uData = usersSheet.getRange(2, 1, uLastRow - 1, uLastCol).getValues();
+
+    var colUid = findColIndex(uHeaders, 'UserID') !== -1 ? findColIndex(uHeaders, 'UserID') : (findColIndex(uHeaders, 'ユーザーID') !== -1 ? findColIndex(uHeaders, 'ユーザーID') : 0);
+    var colUName = findColIndex(uHeaders, 'Name') !== -1 ? findColIndex(uHeaders, 'Name') : (findColIndex(uHeaders, '氏名') !== -1 ? findColIndex(uHeaders, '氏名') : 1);
+    var colPoints = findColIndex(uHeaders, '累計ポイント');
+
+    var nameToUidMap = {};
+    for (var i = 0; i < uData.length; i++) {
+        var uid = sanitizeUserId(uData[i][colUid]);
+        var uname = String(uData[i][colUName] || "").replace(/[\s\t\n\r　]/g, '');
+        if (uname && uid) {
+            nameToUidMap[uname] = uid;
+        }
+    }
+
+    var oLastRow = ordersSheet.getLastRow();
+    var oLastCol = ordersSheet.getLastColumn();
+    var fixedUidCount = 0;
+    var orderPointsByName = {};
+
+    if (oLastRow >= 2) {
+        var oHeaders = ordersSheet.getRange(1, 1, 1, oLastCol).getValues()[0];
+        var oData = ordersSheet.getRange(2, 1, oLastRow - 1, oLastCol).getValues();
+        var colOUid = findColIndex(oHeaders, 'UserID') !== -1 ? findColIndex(oHeaders, 'UserID') : 2;
+        var colOUName = findColIndex(oHeaders, 'UserName') !== -1 ? findColIndex(oHeaders, 'UserName') : 3;
+        var colOQty = findColIndex(oHeaders, 'Quantity') !== -1 ? findColIndex(oHeaders, 'Quantity') : 7;
+
+        for (var j = 0; j < oData.length; j++) {
+            var rUid = sanitizeUserId(oData[j][colOUid]);
+            var rName = String(oData[j][colOUName] || "").replace(/[\s\t\n\r　]/g, '');
+            var rQty = parseNumberSafe(oData[j][colOQty]);
+
+            if (!rUid && rName && nameToUidMap[rName]) {
+                ordersSheet.getRange(j + 2, colOUid + 1).setValue(nameToUidMap[rName]);
+                fixedUidCount++;
+            }
+            if (rName && rQty > 0) {
+                orderPointsByName[rName] = (orderPointsByName[rName] || 0) + rQty;
+            }
+        }
+    }
+
+    var fixedPointsCount = 0;
+    if (colPoints !== -1) {
+        for (var k = 0; k < uData.length; k++) {
+            var uNameClean = String(uData[k][colUName] || "").replace(/[\s\t\n\r　]/g, '');
+            var currentPts = parseNumberSafe(uData[k][colPoints]);
+            var calcPts = orderPointsByName[uNameClean] || 0;
+            // 既に注文行が誤上書きで消えてしまった選手（湯村選手3pt・引地選手4pt等）のポイントを減らさないよう大きい方を採用
+            var correctPts = Math.max(currentPts, calcPts);
+            if (correctPts !== currentPts) {
+                usersSheet.getRange(k + 2, colPoints + 1).setValue(correctPts);
+                fixedPointsCount++;
+            }
+        }
+    }
+
+    SpreadsheetApp.flush();
+    SpreadsheetApp.getUi().alert(
+        '修復完了',
+        'OrdersシートのUserID補完: ' + fixedUidCount + ' 件\nUsersシートのポイント修正: ' + fixedPointsCount + ' 名',
+        SpreadsheetApp.getUi().ButtonSet.OK
+    );
 }
 
 function showDatePickerSidebar() {
@@ -2772,16 +2881,30 @@ function getUserTeamSettings(lineId, urlTeamCode, cachedUsers, cachedMenuData, c
 }
 
 function getDataFromSheet(sheet) {
+    if (!sheet) return [];
     const lastRow = sheet.getLastRow();
     const lastCol = sheet.getLastColumn();
-    if (lastRow < 2) return [];
+    if (lastRow < 2 || lastCol < 1) return [];
     const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
     const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    const sheetName = sheet.getName();
     return values.map(function (row) {
         const obj = {};
         headers.forEach(function (header, index) {
-            obj[header] = row[index];
+            var rawH = String(header || "");
+            var cleanH = rawH.trim();
+            obj[rawH] = row[index];
+            if (cleanH && cleanH !== rawH) {
+                obj[cleanH] = row[index];
+            }
         });
+        if (sheetName === 'Users') {
+            var resolvedUid = sanitizeUserId(obj['UserID'] || obj['ユーザーID'] || obj['選手ID'] || obj['ID'] || obj['userId'] || row[0]);
+            obj['UserID'] = resolvedUid;
+            obj['Name'] = String(obj['Name'] || obj['選手名'] || obj['氏名'] || obj['名前'] || obj['お名前'] || row[1] || "").trim();
+            obj['Category'] = String(obj['Category'] || obj['カテゴリー'] || obj['カテゴリ'] || row[4] || "").trim();
+            obj['DeliveryType'] = String(obj['DeliveryType'] || obj['週の回数'] || obj['プラン'] || obj['配送プラン'] || obj['コース'] || obj['配送タイプ'] || row[5] || "").trim();
+        }
         return obj;
     });
 }
