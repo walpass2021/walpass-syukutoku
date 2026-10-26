@@ -293,7 +293,7 @@ function doPost(e) {
                     }
                 }
 
-                // 3. Usersシートとの自動照合・LINE ID即時書き込み
+                // 3. Usersシートとの自動照合・LINE ID即時書き込み（未連携ユーザーのみ対象）
                 if (usersSheet) {
                     var uLastRow = usersSheet.getLastRow();
                     if (uLastRow >= 2) {
@@ -326,6 +326,30 @@ function doPost(e) {
                         }
 
                         var uData = usersSheet.getRange(2, 1, uLastRow - 1, uHeaders.length).getValues();
+
+                        // すでにLINE_IDがUsersシートに登録済みのユーザーかチェック
+                        var isAlreadyBound = false;
+                        if (lineId && colLineId !== -1) {
+                            for (var bi = 0; bi < uData.length; bi++) {
+                                var existingLineIds = String(uData[bi][colLineId] || "").replace(/，/g, ",").split(',').map(function(s) { return s.trim(); });
+                                if (existingLineIds.indexOf(lineId) !== -1) {
+                                    isAlreadyBound = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        // すでに連携済みのユーザーからの通常チャット（問い合わせ・連絡等）には自動返信しない（有人チャット対応のため）
+                        if (isAlreadyBound) {
+                            return;
+                        }
+
+                        // 長文の問い合わせメッセージ（改行や句点「。」・疑問符「？」を含む文章）は名前入力ではないため自動返信しない
+                        var isInquirySentence = (text.length > 15 || /[\n\r。、？\?！!]/.test(text));
+                        if (isInquirySentence) {
+                            return;
+                        }
+
                         var matchResult = findMatchingUserRow(uData, colName, colKana, text);
                         var matchedUser = matchResult ? matchResult.rawName : null;
                         var matchedRowIdx = matchResult ? matchResult.index + 2 : -1;
@@ -2150,7 +2174,7 @@ function repairOrdersAndPointsData() {
     var uData = usersSheet.getRange(2, 1, uLastRow - 1, uLastCol).getValues();
 
     var colUid = findColIndex(uHeaders, 'UserID') !== -1 ? findColIndex(uHeaders, 'UserID') : (findColIndex(uHeaders, 'ユーザーID') !== -1 ? findColIndex(uHeaders, 'ユーザーID') : 0);
-    var colUName = findColIndex(uHeaders, 'Name') !== -1 ? findColIndex(uHeaders, 'Name') : (findColIndex(uHeaders, '氏名') !== -1 ? findColIndex(uHeaders, '氏名') : 1);
+    var colUName = findColIndex(uHeaders, 'Name') !== -1 ? findColIndex(uHeaders, 'Name') : (findColIndex(uHeaders, '選手名') !== -1 ? findColIndex(uHeaders, '選手名') : (findColIndex(uHeaders, '氏名') !== -1 ? findColIndex(uHeaders, '氏名') : 1));
     var colPoints = findColIndex(uHeaders, '累計ポイント');
 
     var nameToUidMap = {};
@@ -2171,8 +2195,8 @@ function repairOrdersAndPointsData() {
         var oHeaders = ordersSheet.getRange(1, 1, 1, oLastCol).getValues()[0];
         var oData = ordersSheet.getRange(2, 1, oLastRow - 1, oLastCol).getValues();
         var colOUid = findColIndex(oHeaders, 'UserID') !== -1 ? findColIndex(oHeaders, 'UserID') : 2;
-        var colOUName = findColIndex(oHeaders, 'UserName') !== -1 ? findColIndex(oHeaders, 'UserName') : 3;
-        var colOQty = findColIndex(oHeaders, 'Quantity') !== -1 ? findColIndex(oHeaders, 'Quantity') : 7;
+        var colOUName = findColIndex(oHeaders, 'UserName') !== -1 ? findColIndex(oHeaders, 'UserName') : (findColIndex(oHeaders, '選手名') !== -1 ? findColIndex(oHeaders, '選手名') : 3);
+        var colOQty = findColIndex(oHeaders, 'Quantity') !== -1 ? findColIndex(oHeaders, 'Quantity') : (findColIndex(oHeaders, '個数') !== -1 ? findColIndex(oHeaders, '個数') : 7);
 
         for (var j = 0; j < oData.length; j++) {
             var rUid = sanitizeUserId(oData[j][colOUid]);
@@ -2190,24 +2214,41 @@ function repairOrdersAndPointsData() {
     }
 
     var fixedPointsCount = 0;
+    var totalAllUserPoints = 0;
     if (colPoints !== -1) {
         for (var k = 0; k < uData.length; k++) {
             var uNameClean = String(uData[k][colUName] || "").replace(/[\s\t\n\r　]/g, '');
             var currentPts = parseNumberSafe(uData[k][colPoints]);
             var calcPts = orderPointsByName[uNameClean] || 0;
-            // 既に注文行が誤上書きで消えてしまった選手（湯村選手3pt・引地選手4pt等）のポイントを減らさないよう大きい方を採用
-            var correctPts = Math.max(currentPts, calcPts);
+            var correctPts = calcPts;
+            totalAllUserPoints += correctPts;
             if (correctPts !== currentPts) {
-                usersSheet.getRange(k + 2, colPoints + 1).setValue(correctPts);
+                usersSheet.getRange(k + 2, colPoints + 1).setValue(correctPts > 0 ? correctPts : "");
                 fixedPointsCount++;
             }
         }
     }
 
+    // メニュー設定シートのチーム累計ポイント（1個=0.5pt）も再計算して整合させる
+    try {
+        var menuSheet = ss.getSheetByName('メニュー設定');
+        if (menuSheet && menuSheet.getLastRow() >= 2) {
+            var mHeaders = menuSheet.getRange(1, 1, 1, menuSheet.getLastColumn()).getValues()[0];
+            var mColTeamPoints = findColIndex(mHeaders, 'チーム累計ポイント');
+            if (mColTeamPoints === -1) mColTeamPoints = findColIndex(mHeaders, 'チームポイント');
+            if (mColTeamPoints !== -1) {
+                var teamPts = Math.round((totalAllUserPoints * 0.5) * 10) / 10;
+                menuSheet.getRange(2, mColTeamPoints + 1).setValue(teamPts);
+            }
+        }
+    } catch (e) {
+        console.error("Team points sync error in repair:", e);
+    }
+
     SpreadsheetApp.flush();
     SpreadsheetApp.getUi().alert(
         '修復完了',
-        'OrdersシートのUserID補完: ' + fixedUidCount + ' 件\nUsersシートのポイント修正: ' + fixedPointsCount + ' 名',
+        'OrdersシートのUserID補完: ' + fixedUidCount + ' 件\nUsersシートのポイント修正: ' + fixedPointsCount + ' 名\nチーム累計ポイント: ' + (Math.round((totalAllUserPoints * 0.5) * 10) / 10) + ' pt',
         SpreadsheetApp.getUi().ButtonSet.OK
     );
 }
