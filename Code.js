@@ -2150,6 +2150,8 @@ function onOpen() {
         .addSeparator()
         .addItem('【7】PayPay特典ストックの初期設定', 'initPayPayStockSheet')
         .addItem('【8】注文UserID・ポイント整合性を自動修復', 'repairOrdersAndPointsData')
+        .addSeparator()
+        .addItem('【9】おまかせ注文作成（過去履歴・おすすめ自動割振）', 'showAutoReorderDialog')
         .addToUi();
 }
 
@@ -4310,4 +4312,655 @@ function syncInboxLineIdsToUsersSheet() {
 
     SpreadsheetApp.flush();
     SpreadsheetApp.getUi().alert('同期完了', updatedCount + ' 件のLINE IDをUsersシートに反映しました。', SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+// =========================================================================
+// 【9】おまかせ注文作成（過去履歴さかのぼり・おすすめパン自動割り振り）
+// =========================================================================
+
+/**
+ * 全角英数字・記号・スペースを半角に正規化
+ */
+function toHalfWidthSafe(str) {
+    if (str === undefined || str === null) return "";
+    return String(str)
+        .replace(/[\uFF01-\uFF5E]/g, function (s) {
+            return String.fromCharCode(s.charCodeAt(0) - 0xFEE0);
+        })
+        .replace(/\u3000/g, " ")
+        .trim();
+}
+
+/**
+ * 任意の日付（Dateオブジェクトまたは文字列）から年月日・曜日・月曜起点の週キーを抽出
+ */
+function parseOrderDateParts(val, fallbackYear) {
+    if (val === undefined || val === null || val === "") return null;
+    var d = null;
+    if (val instanceof Date) {
+        if (!isNaN(val.getTime())) {
+            d = new Date(val.getFullYear(), val.getMonth(), val.getDate());
+        }
+    } else {
+        var str = toHalfWidthSafe(String(val));
+        if (!str) return null;
+        var clean = str.replace(/[年月日]/g, '/').replace(/[-.]/g, '/');
+        var parts = clean.split('/').map(function (p) { return p.trim(); }).filter(function (p) { return p.length > 0; });
+        var yr, mo, dy;
+        if (parts.length >= 3) {
+            yr = parseInt(parts[0], 10);
+            if (!isNaN(yr) && yr < 100) yr += 2000;
+            mo = parseInt(parts[1], 10);
+            dy = parseInt(parts[2], 10);
+            if (!isNaN(yr) && !isNaN(mo) && !isNaN(dy) && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+                d = new Date(yr, mo - 1, dy);
+            }
+        } else if (parts.length === 2) {
+            yr = fallbackYear || new Date().getFullYear();
+            mo = parseInt(parts[0], 10);
+            dy = parseInt(parts[1], 10);
+            if (!isNaN(mo) && !isNaN(dy) && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+                d = new Date(yr, mo - 1, dy);
+            }
+        }
+        if (!d) {
+            var parsed = new Date(str);
+            if (!isNaN(parsed.getTime())) {
+                d = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+            }
+        }
+    }
+    if (!d || isNaN(d.getTime())) return null;
+
+    var year = d.getFullYear();
+    var month = d.getMonth() + 1;
+    var day = d.getDate();
+    var mm = ('0' + month).slice(-2);
+    var dd = ('0' + day).slice(-2);
+    var dateStr = year + '/' + mm + '/' + dd;
+
+    var dow = d.getDay();
+    var diff = d.getDate() - dow + (dow === 0 ? -6 : 1);
+    var monday = new Date(year, month - 1, diff);
+    var wY = monday.getFullYear();
+    var wM = ('0' + (monday.getMonth() + 1)).slice(-2);
+    var wD = ('0' + monday.getDate()).slice(-2);
+
+    return {
+        year: year,
+        month: month,
+        day: day,
+        dateStr: dateStr,
+        dow: dow,
+        weekKey: wY + '/' + wM + '/' + wD
+    };
+}
+
+/**
+ * プラン文字列（例: "週1", "週2", "週3"）から週あたりの目標個数を抽出
+ */
+function parseWeeklyQuotaFromPlan(deliveryType) {
+    var dt = toHalfWidthSafe(deliveryType || "");
+    if (!dt) return 0;
+    var m = dt.match(/週\s*(\d+)/) || dt.match(/^(\d+)\s*(?:回|日|個)?$/);
+    if (m) {
+        var n = parseInt(m[1], 10);
+        return isNaN(n) ? 0 : n;
+    }
+    return 0;
+}
+
+/**
+ * おまかせ注文作成ダイアログを表示
+ */
+function showAutoReorderDialog() {
+    var html = HtmlService.createHtmlOutputFromFile('autoReorderDialog')
+        .setWidth(620)
+        .setHeight(700)
+        .setTitle('【9】おまかせ注文作成（過去履歴・おすすめ自動割振）');
+    SpreadsheetApp.getUi().showModalDialog(html, '【9】おまかせ注文作成（過去履歴・おすすめ自動割振）');
+}
+
+/**
+ * ダイアログ初期データ（チーム一覧・商品一覧）を取得
+ */
+function getAutoReorderInitData() {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var usersSheet = ss.getSheetByName('Users');
+    var productsSheet = ss.getSheetByName('Products');
+
+    var teams = [];
+    if (usersSheet) {
+        var uData = getDataFromSheet(usersSheet);
+        var teamSet = {};
+        uData.forEach(function (u) {
+            var tCode = toHalfWidthSafe(u['チーム記号'] || "").toUpperCase();
+            if (tCode && !teamSet[tCode]) {
+                teamSet[tCode] = true;
+                teams.push(tCode);
+            }
+        });
+    }
+
+    var products = [];
+    if (productsSheet) {
+        var pData = getDataFromSheet(productsSheet);
+        pData.forEach(function (p) {
+            var pid = String(p.ProductID || p.productId || p['商品ID'] || "").trim();
+            var pname = String(p.Name || p.productName || p['商品名'] || "").trim();
+            var pcat = String(p.Category || p['カテゴリー'] || "").trim();
+            if (pid && pname) {
+                products.push({
+                    productId: pid,
+                    productName: pname,
+                    category: pcat
+                });
+            }
+        });
+    }
+
+    return { teams: teams, products: products };
+}
+
+/**
+ * 指定チームの対象年月における未注文者一覧と直近の過去注文履歴を取得
+ */
+function getUnorderedStudentsForTeam(targetTeamCode, targetYearParam, targetMonthParam) {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var usersSheet = ss.getSheetByName('Users');
+    var ordersSheet = ss.getSheetByName('Orders');
+    if (!usersSheet || !ordersSheet) return { students: [] };
+
+    var now = new Date();
+    var defaultDate = (now.getDate() >= 20)
+        ? new Date(now.getFullYear(), now.getMonth() + 1, 1)
+        : new Date(now.getFullYear(), now.getMonth(), 1);
+    var targetYear = (targetYearParam !== undefined && targetYearParam !== null && targetYearParam !== '')
+        ? parseInt(targetYearParam, 10)
+        : defaultDate.getFullYear();
+    var targetMonth = (targetMonthParam !== undefined && targetMonthParam !== null && targetMonthParam !== '')
+        ? parseInt(targetMonthParam, 10)
+        : (defaultDate.getMonth() + 1);
+
+    var targetYMVal = targetYear * 12 + targetMonth;
+    var normTargetTeam = toHalfWidthSafe(targetTeamCode || "").toUpperCase();
+
+    var ordersData = ordersSheet.getDataRange().getValues();
+    var orderedTargetMonth = {};
+    var pastOrdersByUserAndYM = {};
+
+    if (ordersData.length >= 2) {
+        var oHeaders = ordersData[0];
+        var colOUID = findColIndex(oHeaders, 'UserID') !== -1 ? findColIndex(oHeaders, 'UserID') : 2;
+        var colOUName = findColIndex(oHeaders, 'UserName') !== -1 ? findColIndex(oHeaders, 'UserName') : (findColIndex(oHeaders, '選手名') !== -1 ? findColIndex(oHeaders, '選手名') : 3);
+        var colODate = findColIndex(oHeaders, 'OrderDate') !== -1 ? findColIndex(oHeaders, 'OrderDate') : (findColIndex(oHeaders, '日付') !== -1 ? findColIndex(oHeaders, '日付') : 4);
+        var colOQty = findColIndex(oHeaders, 'Quantity') !== -1 ? findColIndex(oHeaders, 'Quantity') : (findColIndex(oHeaders, '個数') !== -1 ? findColIndex(oHeaders, '個数') : 7);
+
+        for (var j = 1; j < ordersData.length; j++) {
+            var dParts = parseOrderDateParts(ordersData[j][colODate], targetYear);
+            if (!dParts) continue;
+
+            var uid = sanitizeUserId(ordersData[j][colOUID]);
+            var uname = String(ordersData[j][colOUName] || "").trim();
+            var normUid = toHalfWidthSafe(uid).toLowerCase();
+            var normUName = toHalfWidthSafe(uname).replace(/\s+/g, '').toLowerCase();
+            var qty = parseNumberSafe(ordersData[j][colOQty]);
+            if (qty <= 0) continue;
+
+            var ymVal = dParts.year * 12 + dParts.month;
+            if (ymVal === targetYMVal) {
+                if (normUid) orderedTargetMonth[normUid] = true;
+                if (normUName) orderedTargetMonth[normUName] = true;
+            } else if (ymVal < targetYMVal) {
+                var keysToStore = [];
+                if (normUid) keysToStore.push(normUid);
+                if (normUName && normUName !== normUid) keysToStore.push(normUName);
+                keysToStore.forEach(function (k) {
+                    if (!pastOrdersByUserAndYM[k]) pastOrdersByUserAndYM[k] = {};
+                    if (!pastOrdersByUserAndYM[k][ymVal]) {
+                        pastOrdersByUserAndYM[k][ymVal] = { year: dParts.year, month: dParts.month, totalQty: 0 };
+                    }
+                    pastOrdersByUserAndYM[k][ymVal].totalQty += qty;
+                });
+            }
+        }
+    }
+
+    var usersData = getDataFromSheet(usersSheet);
+    var unorderedStudents = [];
+
+    usersData.forEach(function (u) {
+        var tCode = toHalfWidthSafe(u['チーム記号'] || "").toUpperCase();
+        if (normTargetTeam && tCode !== normTargetTeam) return;
+
+        var uid = sanitizeUserId(u['UserID'] || u['ユーザーID'] || u['選手ID'] || u['ID']);
+        var uname = String(u['Name'] || u['選手名'] || u['氏名'] || "").trim();
+        if (!uid && !uname) return;
+
+        var normUid = toHalfWidthSafe(uid).toLowerCase();
+        var normUName = toHalfWidthSafe(uname).replace(/\s+/g, '').toLowerCase();
+
+        var hasOrdered = (normUid && orderedTargetMonth[normUid]) || (normUName && orderedTargetMonth[normUName]);
+        if (hasOrdered) return;
+
+        var deliveryType = String(u['DeliveryType'] || u['週の回数'] || u['プラン'] || u['配送プラン'] || u['コース'] || "").trim();
+        var weeklyQuota = parseWeeklyQuotaFromPlan(deliveryType);
+        var category = String(u['Category'] || u['カテゴリー'] || "中高").trim();
+
+        var pastMap = (normUid && pastOrdersByUserAndYM[normUid]) || (normUName && pastOrdersByUserAndYM[normUName]) || null;
+        var latestYM = -1;
+        var latestPastInfo = null;
+        if (pastMap) {
+            Object.keys(pastMap).forEach(function (ymKeyStr) {
+                var ymNum = parseInt(ymKeyStr, 10);
+                if (ymNum > latestYM) {
+                    latestYM = ymNum;
+                    latestPastInfo = pastMap[ymKeyStr];
+                }
+            });
+        }
+
+        var hasPastOrder = !!latestPastInfo;
+        var isTestUser = (uid === "S00000" || uname.indexOf("テスト") !== -1);
+        var pastOrderLabel = hasPastOrder
+            ? (latestPastInfo.month + "月履歴: " + latestPastInfo.totalQty + "個")
+            : "履歴なし→おすすめ割振";
+
+        unorderedStudents.push({
+            userId: uid,
+            userName: uname,
+            category: category,
+            deliveryType: deliveryType,
+            weeklyQuota: weeklyQuota,
+            teamCode: tCode,
+            hasPastOrder: hasPastOrder,
+            pastOrderLabel: pastOrderLabel,
+            pastTotalQty: hasPastOrder ? latestPastInfo.totalQty : 0,
+            isTestUser: isTestUser,
+            defaultChecked: (!isTestUser && hasPastOrder)
+        });
+    });
+
+    return {
+        students: unorderedStudents,
+        targetYear: targetYear,
+        targetMonth: targetMonth
+    };
+}
+
+/**
+ * 選択された未注文者に対しておまかせ注文（直近過去履歴コピー or おすすめパン割振）を一括登録しポイントを同期
+ */
+function executeAutoReorderForUsers(targetTeamCode, selectedUserIds, targetYearParam, targetMonthParam, recommendedProductIds) {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var ordersSheet = ss.getSheetByName('Orders');
+    var usersSheet = ss.getSheetByName('Users');
+    var rulesSheet = ss.getSheetByName('DeliveryRules');
+    var productsSheet = ss.getSheetByName('Products');
+    if (!ordersSheet || !usersSheet) throw new Error('OrdersシートまたはUsersシートが見つかりません。');
+
+    var now = new Date();
+    var defaultDate = (now.getDate() >= 20)
+        ? new Date(now.getFullYear(), now.getMonth() + 1, 1)
+        : new Date(now.getFullYear(), now.getMonth(), 1);
+    var targetYear = (targetYearParam !== undefined && targetYearParam !== null && targetYearParam !== '')
+        ? parseInt(targetYearParam, 10)
+        : defaultDate.getFullYear();
+    var targetMonth = (targetMonthParam !== undefined && targetMonthParam !== null && targetMonthParam !== '')
+        ? parseInt(targetMonthParam, 10)
+        : (defaultDate.getMonth() + 1);
+    var targetYMVal = targetYear * 12 + targetMonth;
+
+    // 1. 商品マップとおすすめパンリストの構築
+    var prodMap = {};
+    var allProductsList = [];
+    if (productsSheet) {
+        var pData = getDataFromSheet(productsSheet);
+        pData.forEach(function (p) {
+            var pid = String(p.ProductID || p.productId || p['商品ID'] || "").trim();
+            var pname = String(p.Name || p.productName || p['商品名'] || "").trim();
+            if (pid && pname) {
+                prodMap[pid] = pname;
+                allProductsList.push({ productId: pid, productName: pname });
+            }
+        });
+    }
+
+    var recProducts = [];
+    if (Array.isArray(recommendedProductIds)) {
+        recommendedProductIds.forEach(function (pid) {
+            var cleanPid = String(pid || "").trim();
+            if (cleanPid && prodMap[cleanPid]) {
+                recProducts.push({ productId: cleanPid, productName: prodMap[cleanPid] });
+            }
+        });
+    }
+    if (recProducts.length === 0) {
+        recProducts = allProductsList.slice(0, 3);
+    }
+    if (recProducts.length === 0) {
+        throw new Error('Productsシートに有効な商品が登録されていません。');
+    }
+
+    // 2. DeliveryRulesシートから対象年月の配送日をルール別・全体別に収集
+    var deliveryDatesByType = {};
+    var allTargetDatesSet = {};
+    if (rulesSheet) {
+        var rData = rulesSheet.getDataRange().getValues();
+        if (rData.length >= 2) {
+            var rHeaders = rData[0];
+            var cDT = findColIndex(rHeaders, 'DeliveryType');
+            var cDates = findColIndex(rHeaders, 'Dates');
+            if (cDates !== -1) {
+                for (var r = 1; r < rData.length; r++) {
+                    var rawDT = cDT !== -1 ? String(rData[r][cDT] || "").trim() : "";
+                    var normRowDT = toHalfWidthSafe(rawDT).toUpperCase();
+                    var rawCell = rData[r][cDates];
+                    var dateCandidates = [];
+                    if (rawCell instanceof Date) {
+                        dateCandidates.push(rawCell);
+                    } else if (rawCell) {
+                        var normalizedText = toHalfWidthSafe(String(rawCell)).replace(/年|月|\./g, '/').replace(/日/g, '');
+                        dateCandidates = normalizedText.split(/[\n,、\s\t]+/).filter(function (s) { return s.trim() !== ""; });
+                    }
+                    dateCandidates.forEach(function (dc) {
+                        var dp = parseOrderDateParts(dc, targetYear);
+                        if (dp && dp.year === targetYear && dp.month === targetMonth) {
+                            allTargetDatesSet[dp.dateStr] = dp;
+                            if (rawDT) {
+                                if (!deliveryDatesByType[rawDT]) deliveryDatesByType[rawDT] = {};
+                                deliveryDatesByType[rawDT][dp.dateStr] = dp;
+                            }
+                            if (normRowDT) {
+                                if (!deliveryDatesByType[normRowDT]) deliveryDatesByType[normRowDT] = {};
+                                deliveryDatesByType[normRowDT][dp.dateStr] = dp;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    function buildTargetWeeks(dateMap) {
+        var dateKeys = Object.keys(dateMap || {}).sort();
+        if (dateKeys.length === 0) return [];
+        var weeksMap = {};
+        dateKeys.forEach(function (dk) {
+            var dp = dateMap[dk];
+            if (!weeksMap[dp.weekKey]) weeksMap[dp.weekKey] = [];
+            weeksMap[dp.weekKey].push(dp);
+        });
+        return Object.keys(weeksMap).sort().map(function (wk) {
+            return { weekKey: wk, dates: weeksMap[wk] };
+        });
+    }
+
+    var fallbackTargetWeeks = buildTargetWeeks(allTargetDatesSet);
+    if (fallbackTargetWeeks.length === 0) {
+        throw new Error('発注対象月（' + targetYear + '年' + targetMonth + '月）の配送日程がDeliveryRulesシートに見つかりません。');
+    }
+
+    // 3. 選択ユーザー情報マップと対象年月既注文チェック・過去履歴抽出
+    var selectedMap = {};
+    if (Array.isArray(selectedUserIds)) {
+        selectedUserIds.forEach(function (id) {
+            var normId = toHalfWidthSafe(id || "").replace(/\s+/g, '').toLowerCase();
+            if (normId) selectedMap[normId] = true;
+        });
+    }
+
+    var usersData = getDataFromSheet(usersSheet);
+    var targetUsers = [];
+    var normTargetTeam = toHalfWidthSafe(targetTeamCode || "").toUpperCase();
+
+    usersData.forEach(function (u) {
+        var tCode = toHalfWidthSafe(u['チーム記号'] || "").toUpperCase();
+        if (normTargetTeam && tCode !== normTargetTeam) return;
+
+        var uid = sanitizeUserId(u['UserID'] || u['ユーザーID'] || u['選手ID'] || u['ID']);
+        var uname = String(u['Name'] || u['選手名'] || u['氏名'] || "").trim();
+        var normUid = toHalfWidthSafe(uid).toLowerCase();
+        var normUName = toHalfWidthSafe(uname).replace(/\s+/g, '').toLowerCase();
+        if (!selectedMap[normUid] && !selectedMap[normUName]) return;
+
+        targetUsers.push({
+            userId: uid,
+            userName: uname,
+            normUid: normUid,
+            normUName: normUName,
+            lineId: String(u['LINE_ID'] || u['LINE ID'] || "").trim(),
+            category: String(u['Category'] || u['カテゴリー'] || "中高").trim(),
+            deliveryType: String(u['DeliveryType'] || u['週の回数'] || u['プラン'] || u['配送プラン'] || u['コース'] || "").trim(),
+            unitPrice: parseNumberSafe(u['適用単価'] || u['単価']) || 180
+        });
+    });
+
+    var ordersData = ordersSheet.getDataRange().getValues();
+    var alreadyOrderedTargetMonth = {};
+    var pastOrdersByUserAndYM = {};
+
+    if (ordersData.length >= 2) {
+        var oHeaders = ordersData[0];
+        var colOUID = findColIndex(oHeaders, 'UserID') !== -1 ? findColIndex(oHeaders, 'UserID') : 2;
+        var colOUName = findColIndex(oHeaders, 'UserName') !== -1 ? findColIndex(oHeaders, 'UserName') : (findColIndex(oHeaders, '選手名') !== -1 ? findColIndex(oHeaders, '選手名') : 3);
+        var colODate = findColIndex(oHeaders, 'OrderDate') !== -1 ? findColIndex(oHeaders, 'OrderDate') : (findColIndex(oHeaders, '日付') !== -1 ? findColIndex(oHeaders, '日付') : 4);
+        var colOPid = findColIndex(oHeaders, 'ProductID') !== -1 ? findColIndex(oHeaders, 'ProductID') : (findColIndex(oHeaders, '商品ID') !== -1 ? findColIndex(oHeaders, '商品ID') : 5);
+        var colOPName = findColIndex(oHeaders, 'ProductName') !== -1 ? findColIndex(oHeaders, 'ProductName') : (findColIndex(oHeaders, '商品名') !== -1 ? findColIndex(oHeaders, '商品名') : 6);
+        var colOQty = findColIndex(oHeaders, 'Quantity') !== -1 ? findColIndex(oHeaders, 'Quantity') : (findColIndex(oHeaders, '個数') !== -1 ? findColIndex(oHeaders, '個数') : 7);
+
+        for (var j = 1; j < ordersData.length; j++) {
+            var dParts = parseOrderDateParts(ordersData[j][colODate], targetYear);
+            if (!dParts) continue;
+            var qty = parseNumberSafe(ordersData[j][colOQty]);
+            if (qty <= 0) continue;
+
+            var uid = sanitizeUserId(ordersData[j][colOUID]);
+            var uname = String(ordersData[j][colOUName] || "").trim();
+            var normUid = toHalfWidthSafe(uid).toLowerCase();
+            var normUName = toHalfWidthSafe(uname).replace(/\s+/g, '').toLowerCase();
+
+            var ymVal = dParts.year * 12 + dParts.month;
+            if (ymVal === targetYMVal) {
+                if (normUid) alreadyOrderedTargetMonth[normUid] = true;
+                if (normUName) alreadyOrderedTargetMonth[normUName] = true;
+            } else if (ymVal < targetYMVal) {
+                var pid = String(ordersData[j][colOPid] || "").trim();
+                var pname = prodMap[pid] || String(ordersData[j][colOPName] || "").trim() || "パン";
+                var keys = [];
+                if (normUid) keys.push(normUid);
+                if (normUName && normUName !== normUid) keys.push(normUName);
+                keys.forEach(function (k) {
+                    if (!pastOrdersByUserAndYM[k]) pastOrdersByUserAndYM[k] = {};
+                    if (!pastOrdersByUserAndYM[k][ymVal]) pastOrdersByUserAndYM[k][ymVal] = {};
+                    if (!pastOrdersByUserAndYM[k][ymVal][dParts.weekKey]) pastOrdersByUserAndYM[k][ymVal][dParts.weekKey] = [];
+                    pastOrdersByUserAndYM[k][ymVal][dParts.weekKey].push({
+                        dow: dParts.dow,
+                        productId: pid,
+                        productName: pname,
+                        quantity: qty
+                    });
+                });
+            }
+        }
+    }
+
+    var timestamp = new Date();
+    var newOrdersRows = [];
+    var pointsQueue = [];
+    var successUserCount = 0;
+    var pastHistoryUserCount = 0;
+    var recommendedUserCount = 0;
+    var skippedAlreadyOrderedCount = 0;
+
+    targetUsers.forEach(function (uInfo) {
+        if ((uInfo.normUid && alreadyOrderedTargetMonth[uInfo.normUid]) ||
+            (uInfo.normUName && alreadyOrderedTargetMonth[uInfo.normUName])) {
+            skippedAlreadyOrderedCount++;
+            return;
+        }
+
+        var normUDT = toHalfWidthSafe(uInfo.deliveryType).toUpperCase();
+        var userDatesMap = (uInfo.deliveryType && deliveryDatesByType[uInfo.deliveryType]) ||
+                           (normUDT && deliveryDatesByType[normUDT]) || null;
+        var userTargetWeeks = userDatesMap ? buildTargetWeeks(userDatesMap) : fallbackTargetWeeks;
+        if (userTargetWeeks.length === 0) userTargetWeeks = fallbackTargetWeeks;
+
+        var weeklyQuota = parseWeeklyQuotaFromPlan(uInfo.deliveryType);
+
+        // 直近の過去月データを取得
+        var pastYMMap = (uInfo.normUid && pastOrdersByUserAndYM[uInfo.normUid]) ||
+                        (uInfo.normUName && pastOrdersByUserAndYM[uInfo.normUName]) || null;
+        var latestPastWeeks = null;
+        if (pastYMMap) {
+            var latestYM = -1;
+            Object.keys(pastYMMap).forEach(function (ymKeyStr) {
+                var n = parseInt(ymKeyStr, 10);
+                if (n > latestYM) latestYM = n;
+            });
+            if (latestYM !== -1) {
+                var weekMap = pastYMMap[latestYM];
+                var wkKeys = Object.keys(weekMap).sort();
+                latestPastWeeks = wkKeys.map(function (wk) { return weekMap[wk]; });
+            }
+        }
+
+        var userAggregatedMap = {}; // key: dateStr + '||' + productId
+        var userTotalAddedQty = 0;
+
+        function addSlot(dateStr, pid, pname) {
+            var aggKey = dateStr + '||' + pid;
+            if (!userAggregatedMap[aggKey]) {
+                userAggregatedMap[aggKey] = {
+                    dateStr: dateStr,
+                    productId: pid,
+                    productName: pname,
+                    quantity: 0
+                };
+            }
+            userAggregatedMap[aggKey].quantity += 1;
+            userTotalAddedQty += 1;
+        }
+
+        if (latestPastWeeks && latestPastWeeks.length > 0) {
+            // パターンA: 過去履歴を参考に週プラン通り割り振り
+            pastHistoryUserCount++;
+            for (var wIdx = 0; wIdx < userTargetWeeks.length; wIdx++) {
+                var tWeek = userTargetWeeks[wIdx];
+                var srcItems = latestPastWeeks[wIdx % latestPastWeeks.length];
+
+                var expandedSlots = [];
+                srcItems.forEach(function (it) {
+                    for (var q = 0; q < it.quantity; q++) {
+                        expandedSlots.push({
+                            dow: it.dow,
+                            productId: it.productId,
+                            productName: it.productName
+                        });
+                    }
+                });
+                if (expandedSlots.length === 0) continue;
+
+                var quota = weeklyQuota > 0 ? weeklyQuota : expandedSlots.length;
+                var assignedSlots = [];
+                for (var s = 0; s < quota; s++) {
+                    assignedSlots.push(expandedSlots[s % expandedSlots.length]);
+                }
+
+                // 対象週の配送日ごとに割当数をトラッキングし、同じ曜日を優先しつつ均等分散
+                var dateUseCounts = tWeek.dates.map(function () { return 0; });
+                assignedSlots.forEach(function (slot) {
+                    var chosenIdx = -1;
+                    // まず同じ曜日かつ使用回数が最小の日を探す
+                    var minSameDowCount = 9999;
+                    for (var di = 0; di < tWeek.dates.length; di++) {
+                        if (tWeek.dates[di].dow === slot.dow && dateUseCounts[di] < minSameDowCount) {
+                            minSameDowCount = dateUseCounts[di];
+                            chosenIdx = di;
+                        }
+                    }
+                    // 同じ曜日がない、または既に他日より多く使われていれば全体で最小使用回数の日を選ぶ
+                    var globalMinCount = 9999;
+                    var globalMinIdx = 0;
+                    for (var dj = 0; dj < tWeek.dates.length; dj++) {
+                        if (dateUseCounts[dj] < globalMinCount) {
+                            globalMinCount = dateUseCounts[dj];
+                            globalMinIdx = dj;
+                        }
+                    }
+                    if (chosenIdx === -1 || minSameDowCount > globalMinCount) {
+                        chosenIdx = globalMinIdx;
+                    }
+                    dateUseCounts[chosenIdx]++;
+                    addSlot(tWeek.dates[chosenIdx].dateStr, slot.productId, slot.productName);
+                });
+            }
+        } else {
+            // パターンB: 履歴なし選手へのおすすめパン割り振り
+            recommendedUserCount++;
+            var recCursor = 0;
+            for (var wIdx2 = 0; wIdx2 < userTargetWeeks.length; wIdx2++) {
+                var tWeek2 = userTargetWeeks[wIdx2];
+                var quota2 = weeklyQuota > 0 ? weeklyQuota : Math.min(2, tWeek2.dates.length);
+                for (var i2 = 0; i2 < quota2; i2++) {
+                    var dateIdx = Math.floor((i2 * tWeek2.dates.length) / quota2);
+                    if (dateIdx >= tWeek2.dates.length) dateIdx = tWeek2.dates.length - 1;
+                    var recProd = recProducts[recCursor % recProducts.length];
+                    recCursor++;
+                    addSlot(tWeek2.dates[dateIdx].dateStr, recProd.productId, recProd.productName);
+                }
+            }
+        }
+
+        var aggKeys = Object.keys(userAggregatedMap).sort();
+        if (aggKeys.length > 0) {
+            aggKeys.forEach(function (ak) {
+                var rowObj = userAggregatedMap[ak];
+                newOrdersRows.push([
+                    timestamp,
+                    uInfo.category,
+                    uInfo.userId,
+                    uInfo.userName,
+                    rowObj.dateStr,
+                    rowObj.productId,
+                    rowObj.productName,
+                    rowObj.quantity,
+                    uInfo.unitPrice
+                ]);
+            });
+            pointsQueue.push({
+                userId: uInfo.userId,
+                userName: uInfo.userName,
+                lineId: uInfo.lineId,
+                addedQty: userTotalAddedQty
+            });
+            successUserCount++;
+        }
+    });
+
+    if (newOrdersRows.length > 0) {
+        var lastRow = ordersSheet.getLastRow();
+        ordersSheet.getRange(lastRow + 1, 1, newOrdersRows.length, newOrdersRows[0].length).setValues(newOrdersRows);
+        SpreadsheetApp.flush();
+
+        // 登録分について個人累計ポイント・チーム累計ポイントを自動同期
+        pointsQueue.forEach(function (pq) {
+            if (pq.addedQty > 0) {
+                try {
+                    processUserPoints(pq.userId, pq.userName, pq.lineId, pq.addedQty);
+                } catch (ptErr) {
+                    console.error("executeAutoReorderForUsers point sync error (" + pq.userName + "):", ptErr);
+                }
+            }
+        });
+    }
+
+    return {
+        success: true,
+        userCount: successUserCount,
+        pastHistoryUserCount: pastHistoryUserCount,
+        recommendedUserCount: recommendedUserCount,
+        rowCount: newOrdersRows.length,
+        skippedAlreadyOrderedCount: skippedAlreadyOrderedCount
+    };
 }
